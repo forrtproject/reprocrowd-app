@@ -170,6 +170,10 @@ class FileLock:
         self._owner: int | None = None  # that thread
         self._fd: int | None = None
 
+    def held_by_current_thread(self) -> bool:
+        """Whether leaving a nested acquisition would still leave this thread holding the lock."""
+        return self._owner == threading.get_ident()
+
     def acquire(self, blocking: bool = True) -> bool:
         """Like ``threading.RLock.acquire``; without ``blocking``, False while another thread or process holds it."""
         if not self._rlock.acquire(blocking):

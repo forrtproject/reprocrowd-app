@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 CATALOG: dict[str, tuple[int, str]] = {
     # requests
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
+    "checks_busy": (409, "The paper’s checks are in use. Try again shortly."),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
     "run_stale": (409, "Analysis code or inputs changed since the last run; run the analysis again, then refresh the report and archive"),
     "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),

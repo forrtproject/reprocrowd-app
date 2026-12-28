@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -18,6 +20,7 @@ from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
 from . import history
+from .interpretation_checks import ChecksBusy, locked_checks
 from .schemas.package_provenance import ExportedEditProvenance
 from .package import Package, atomic_write, dump_json
 from .providers import model_label
@@ -346,8 +349,11 @@ def reconcile(pkg: Package) -> None:
         with pkg.locked():
             for kind in ("interpretation", "descriptive"):
                 html = p.read_text(encoding="utf-8")
-                if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
-                    withdraw_block(pkg, kind, why)
+                try:
+                    if (shown := shown_block(html, kind)) and (why := _withdrawal(pkg, kind, shown)):
+                        withdraw_block(pkg, kind, why)
+                except ChecksBusy:
+                    continue  # leave it in place until the evidence can be checked
     except Exception:
         log.exception("could not reconcile report.html with opt-in assessments")
 
@@ -368,12 +374,25 @@ def _last_run(pkg: Package):
     return evidence.latest_run(pkg)
 
 
+@contextmanager
+def lock_for_update(pkg: Package) -> Iterator[None]:
+    """A report with a saved interpretation also needs its linked evidence to decide what to show.
+    Acquire those locks before writing anything. Ordinary reports still lock only their own package.
+    """
+    with pkg.locked():
+        if not pkg.path(interpretation.FILE).is_file():
+            yield
+            return
+    with locked_checks(pkg, saving=True):
+        yield
+
+
 def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     from . import papers  # papers imports this module
 
     jobs.ensure_idle(pkg)
     other = papers.snapshot(pkg)  # before this package's lock: it takes the other package's
-    with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
+    with lock_for_update(pkg):
         paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
         if pkg.load().reprocrowd.track == "original_code":
             result = _write_original_code(pkg, st, other)
@@ -545,7 +564,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
 def refresh_html(pkg: Package) -> None:
     """Re-render only report.html from the already-recorded deterministic files (comparison.json, verdict.json,
     evidence/execution.json) plus the current interpretation.json and descriptive.json. Never modifies deterministic JSON outputs."""
-    with pkg.locked():
+    with lock_for_update(pkg):
         html = render_html(pkg)
         with pkg.edit() as m:
             _put_report(pkg, m, html)

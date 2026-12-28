@@ -8,6 +8,7 @@ Such a change is therefore refused while a check uses the extraction, unless the
 A package without a paper folder, or in a version 1 folder, has no shared extraction and keeps its own targets.
 
 Lock order: nothing here may be called while holding the check's package lock, except ``refuse_own`` and ``source_of``.
+Interpretation may read ``outdated`` with both locks already held (nonblocking acquisition of the extraction lock).
 """
 from __future__ import annotations
 

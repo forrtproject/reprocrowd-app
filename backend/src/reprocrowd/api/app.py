@@ -1741,7 +1741,7 @@ def get_figure(pkg: Pkg, target: str):
          description="Writes `report.html` (results comparison, provenance diagram, sources and LLM provenance, inputs, plan, "
                      "every file with its hash) and `comparison.json`. In an original-code package also `verdict.json`; a blocked one "
                      "gets a report without results and comparison. 201 the first time, 200 when replacing.",
-         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("verbatim_overlap", "paper_scan_failed", "script_missing", "results_missing", "package_invalid", "job_running")})
+         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("verbatim_overlap", "paper_scan_failed", "script_missing", "results_missing", "package_invalid", "job_running", "checks_busy")})
 def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
     out = report.write_report(pkg, body)
@@ -1754,7 +1754,7 @@ def put_report(pkg: Pkg, body: CompareSettings, response: Response):
 
 @api.get("/packages/{pkg}/report", tags=["report"], response_class=HTMLResponse, summary="The report (HTML)",
          description="report.html; an interpretive assessment that was removed or no longer matches the package is left out of the response.",
-         responses=errors("report_missing"))
+         responses=errors("report_missing", "checks_busy"))
 def get_report(pkg: Pkg):
     if not pkg.load().get("report"):
         raise ApiError(409, "report_missing", "create the report first (PUT …/report)")
@@ -1763,8 +1763,8 @@ def get_report(pkg: Pkg):
 
 @api.get("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
          summary="Get the stored opt-in interpretive assessment",
-         description="Returns `interpretation.json` together with whether it still matches the current report/run.",
-         responses=errors("not_found", "interpretation_invalid"))
+         description="Returns `interpretation.json` together with whether it still matches the available checks of this paper.",
+         responses=errors("not_found", "interpretation_invalid", "checks_busy"))
 def get_interpretation(pkg: Pkg):
     saved = interpretation.get(pkg)
     stale, reason = interpretation.status(pkg, saved)
@@ -1785,11 +1785,11 @@ def get_interpretation_prompt(pkg: Pkg):
 
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in interpretive reporting pass",
-          description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",
-          responses=errors("report_missing", "report_stale", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+          description="Builds the grounded interpretive prompt (paper, local and linked results, current Descriptive findings) without calling an LLM or writing files.",
+          responses=errors("report_missing", "report_stale", "checks_busy", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     text, _, name, prof, argv, structured = interpretation.preview(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     return M.PromptPreview(
         prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
@@ -1799,14 +1799,14 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
 
 @api.put("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
          summary="Generate or replace the opt-in LLM-assisted interpretive assessment",
-         description="Reads the paper, deterministic comparison/verdict, execution evidence, logs, and notes; runs an LLM call to produce a "
-                     "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
+         description="Interprets current Computational, Descriptive and Recreation evidence together. A current Descriptive check also works alone. "
+                     "Saves `interpretation.json` locally and updates the report if present. Leaves all checks unchanged. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
-                    **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+                    **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "checks_busy", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     saved, first = interpretation.generate(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     if first:
         created(response, f"/v1/packages/{pkg.id}/interpretation")
@@ -1863,7 +1863,7 @@ def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_fact
                      "and updates `report.html` when a current report exists. Never alters `comparison.json`, `verdict.json`, or `interpretation.json`. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.DescriptiveView, "description": "created"},
-                    **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "job_running",
+                    **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "checks_busy", "job_running",
                              "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
     saved, first, in_report = descriptive.generate(
@@ -1879,7 +1879,7 @@ def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = B
             summary="Remove the opt-in Track A descriptive reproducibility check",
             description="Deletes `descriptive.json` and takes the section out of `report.html`, also when the report itself is out of date. "
                         "Never alters `comparison.json`, `verdict.json`, or `interpretation.json`.",
-            responses=errors("track_mismatch", "not_found", "job_running"))
+            responses=errors("track_mismatch", "not_found", "job_running", "checks_busy"))
 def delete_descriptive(pkg: Pkg):
     descriptive.delete(pkg)
 
@@ -1890,7 +1890,7 @@ def delete_descriptive(pkg: Pkg):
                      "analysis again first; the earlier ZIP is left as it was. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "run_stale", "extraction_replaced",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "checks_busy", "run_stale", "extraction_replaced",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
                      "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
@@ -1905,7 +1905,7 @@ def put_archive(pkg: Pkg, response: Response):
          description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
                      "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`), "
                      "and analysis code or inputs changed since the latest run (`run_stale`).",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
         path = report.require_archive_matches(pkg)
@@ -1981,7 +1981,7 @@ def import_extraction(
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
     with pkg.locked():
         report.require_archive_matches(pkg)
@@ -2007,7 +2007,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "run that succeeded with the current analysis code and inputs (`run_stale` otherwise) and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "checks_busy", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -2029,7 +2029,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "checks_busy", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "repair_patch_unusable")
 
 
@@ -2125,7 +2125,7 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
                       "(`run_stale`). Rechecks the source licence of an included annotated PDF. "
                       "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
                       "they become the record's first creator and are named in its description as having supplied the iD themselves.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "checks_busy",
                            "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "run_stale", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
@@ -2213,7 +2213,7 @@ def list_files(pkg: Pkg, page: Paged):
 
 @api.get("/packages/{pkg}/files/{path:path}", tags=["packages"], response_class=FileResponse, summary="Download one file of the package",
          description="Any file `GET …/files` lists (not bookkeeping such as jobs/, llm-calls/ or hidden files), e.g. the master "
-                     "script, `AGENT_PROMPT.md`, the run log or a reproduced figure.", responses=errors("not_found"))
+                     "script, `AGENT_PROMPT.md`, the run log or a reproduced figure.", responses=errors("not_found", "checks_busy"))
 def get_file(pkg: Pkg, path: str):
     p = files.file_path(pkg, path)
     if p is None:

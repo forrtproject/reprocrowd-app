@@ -68,7 +68,7 @@ elif "interpretive assessment" in prompt.lower():
                 "evidence": [{"source": "comparison", "locator": second, "quote": f"Matched value for {second} needs unit check"}],
             }
         ],
-        "paper_error_candidates": [] if blocked else [
+        "paper_error_candidates": [] if blocked or not paper_refs else [
             {
                 "title": "Suspected reporting discrepancy in prose",
                 "target_ids": [first],

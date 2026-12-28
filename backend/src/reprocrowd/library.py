@@ -56,7 +56,7 @@ from .history import read_events
 from . import package_provenance
 from .schemas.package_provenance import BaselineDiff, EditReason, PackageProvenance, ProvenanceComponent
 from .schemas.exports import ResultsSchema
-from .schemas.interpretation import Interpretation
+from .schemas.interpretation import Interpretation, InterpretationAudience
 from .schemas.jobs import Job, JobEvent
 from .schemas.manifest import DocumentRole, Manifest, Resource, Role
 from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict, VerdictReview
@@ -943,9 +943,10 @@ class PackageHandle:
         return usage.report(self._pkg)
 
     @_changes
-    def interpret(self, *, instructions: str = "", prompt: str | None = None, profile: str | None = None, model: str | None = None) -> Interpretation:
-        """Write the optional interpretive assessment, which changes no verdict. Calls a model."""
-        return interpretation.generate(self._pkg, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
+    def interpret(self, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
+                  profile: str | None = None, model: str | None = None) -> Interpretation:
+        """Interpret the current local and linked checks, including Descriptive alone. Choose an audience or a custom prompt."""
+        return interpretation.generate(self._pkg, audience=audience, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
 
     @_changes
     def describe(self, *, instructions: str = "", prompt: str | None = None, profile: str | None = None, model: str | None = None,

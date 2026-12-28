@@ -2373,7 +2373,7 @@ def generate(
 
     _check_cancelled(cancel)
     in_report = False
-    with pkg.locked():
+    with report.lock_for_update(pkg):
         _check_cancelled(cancel)
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:

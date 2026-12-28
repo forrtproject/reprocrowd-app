@@ -50,6 +50,8 @@
         "source": {
           "description": "which artifact this evidence comes from, including verdict.json for Computational",
           "enum": [
+            "descriptive",
+            "linked_check",
             "paper",
             "run_log",
             "comparison",
@@ -77,7 +79,7 @@
           "type": "string"
         },
         "verbatim": {
-          "description": "the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the context sent to the model; false: a paraphrase or a combination, not checked against the source",
+          "description": "each fragment of the quote was verified in order within the cited entry sent to the model, allowing differences in case, spacing and typography. False means the exact quote could not be verified.",
           "title": "Verbatim",
           "type": "boolean"
         }
@@ -103,7 +105,7 @@
           "type": "string"
         },
         "target_ids": {
-          "description": "frozen target IDs covered by this assessment (must match results_schema.json)",
+          "description": "target IDs as displayed, including any linked check prefix",
           "items": {
             "type": "string"
           },
@@ -208,7 +210,7 @@
           "type": "string"
         },
         "target_ids": {
-          "description": "frozen target IDs affected (must match results_schema.json)",
+          "description": "target IDs as displayed, including any linked check prefix",
           "items": {
             "type": "string"
           },
@@ -287,6 +289,7 @@
         "policy": {
           "default": "reprocrowd-interpretation/1",
           "enum": [
+            "reprocrowd-interpretation/3",
             "reprocrowd-interpretation/2",
             "reprocrowd-interpretation/1"
           ],
@@ -434,7 +437,7 @@
             }
           ],
           "default": null,
-          "description": "hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale",
+          "description": "hash of the evidence sent to the model (paper excerpts, targets, comparison, verdict, execution evidence, scripts, plan, log, descriptive and linked findings): any change to it makes the interpretation stale",
           "title": "Context Sha256"
         },
         "created_at": {
@@ -537,7 +540,7 @@
           "type": "integer"
         },
         "sources_consulted": {
-          "description": "package-relative files included in the prompt context",
+          "description": "files included in the prompt context, with linked sources prefixed by package ID",
           "items": {
             "type": "string"
           },
@@ -1144,14 +1147,15 @@
   "description": "interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results.",
   "properties": {
     "schema_version": {
-      "const": "1.2",
-      "default": "1.2",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },
     "policy": {
       "default": "reprocrowd-interpretation/1",
       "enum": [
+        "reprocrowd-interpretation/3",
         "reprocrowd-interpretation/2",
         "reprocrowd-interpretation/1"
       ],
@@ -1159,7 +1163,7 @@
       "type": "string"
     },
     "advisory_notice": {
-      "default": "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). Not peer review and not a certificate of scientific validity.",
+      "default": "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from the available checks of this paper. Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). Not peer review and not a certificate of scientific validity.",
       "title": "Advisory Notice",
       "type": "string"
     },
@@ -1171,6 +1175,7 @@
     },
     "overall_assessment": {
       "enum": [
+        "methods_only",
         "conclusions_supported",
         "conclusions_supported_with_caveats",
         "conclusions_partially_supported",

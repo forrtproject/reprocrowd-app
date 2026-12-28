@@ -47,6 +47,94 @@ def _track_b_with_report(client, pkg, partial_units: int = 5):
     return root, p
 
 
+def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, monkeypatch):
+    """The CLI, HTTP routes and saved request agree. Only the audience brief varies."""
+    from reprocrowd import interpretation
+
+    root, p = _track_b_with_report(client, pkg)
+    before = _sha(root / "comparison.json")
+
+    def call(method, path, body=None, **kwargs):
+        response = client.request(method, "/v1" + path, json=body)
+        assert response.is_success, response.text
+        return response.json()
+
+    monkeypatch.setattr(cli, "call", call)
+    runner = CliRunner()
+    instructions = "Check Study 2 and $context."
+    prompts = {}
+    openings = {
+        "readers": "Open with the substantive result",
+        "authors": "give them a decision or ask the actual question",
+        "reviewers": "Connect method to judgement",
+    }
+    for audience in openings:
+        args = [pkg, "--audience", audience, "--instructions", instructions]
+        preview = runner.invoke(cli.app, ["interpret", "preview", *args])
+        assert preview.exit_code == 0, preview.exception
+        text = prompts[audience] = json.loads(preview.output)["prompt"]
+        assert f"## For {audience} " in text and text.count("## For ") == 1
+        brief, shared = text.split("## Reason from the evidence", 1)
+        assert [name for name, cue in openings.items() if cue in brief] == [audience]
+        assert "Never fill in a missing comparator" in shared
+        assert "Never infer non-reporting" in shared
+        assert "A row count alone cannot establish the number of distinct participants" in shared
+        assert "Leave claim_assessments and false_assurance_flags empty" in shared
+        assert "Never ask people to inspect files" in shared
+        assert ("Do not give the reviewer a checklist" in text) == (audience == "reviewers")
+        assert text.count(instructions) == 1 and "$audience" not in text
+        assert "cmp=match" in text and "cmp=missing" in text
+        assert "For evidence.source choose only from comparison, evidence, paper, run_log, script." in text
+        run = runner.invoke(cli.app, ["interpret", "run", *args])
+        assert run.exit_code == 0, run.exception
+        saved = client.get(p + "/interpretation/prompt").json()
+        assert saved["prompt"] == text and saved["instructions"] == instructions
+        assert json.loads(run.output)["interpretation"]["provenance"]["prompt_sha256"] == interpretation.prompt_digest(text)
+        assert _sha(root / "comparison.json") == before
+
+    assert len({s.split("## Reason from the evidence")[1] for s in prompts.values()}) == 1
+    default = client.post(p + "/interpretation:preview", json={"instructions": instructions}).json()
+    assert default["prompt"] == prompts["readers"]
+
+
+def test_reviewers_get_recorded_checks_without_raw_rows(client, pkg, tmp_path):
+    """The assessment can use a check logged during the run even though it sees only the input listing."""
+    root = package_with_targets(client, pkg)
+    p = f"/v1/packages/{pkg}"
+    data = tmp_path / "recall.csv"
+    data.write_text("name,schedule,week\nprivate-name,spaced,10\nsecond-name,together,9\n")
+    assert client.post(p + "/inputs", json={"path": str(data)}).is_success
+    check = """import csv
+with open("inputs/recall.csv") as f:
+    rows = list(csv.DictReader(f))
+for group in ("spaced", "together"):
+    count = sum(row["schedule"] == group and bool(row["week"]) for row in rows)
+    print(f"{group} scores available: {count}")
+"""
+    (root / "Snakefile").write_text(snakefile(check + SCRIPT))
+    assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(p + "/report", json={}).status_code == 201
+    text = client.post(p + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "spaced scores available: 1" in text and "together scores available: 1" in text
+    assert "private-name" not in text and "second-name" not in text
+
+
+def test_interpretation_rejects_invalid_or_conflicting_audience(client, pkg):
+    from reprocrowd import ApiError, Workspace
+
+    root, p = _track_b_with_report(client, pkg)
+    handle = Workspace(settings()).package(pkg)
+    for body in ({"audience": "unknown"}, {"audience": "authors", "prompt": "Custom template"}):
+        problem(client.post(p + "/interpretation:preview", json=body), 422, "request_invalid")
+        problem(client.put(p + "/interpretation", json=body), 422, "request_invalid")
+        with pytest.raises(ApiError) as exc:
+            handle.interpret(**body)
+        assert exc.value.code == "request_invalid"
+    assert not (root / "interpretation.json").exists()
+    result = handle.interpret(audience="reviewers")
+    assert "## For reviewers " in (root / "llm-calls" / result.provenance.llm_call_id / "prompt.txt").read_text(encoding="utf-8")
+
+
 def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp_path, monkeypatch):
     _add_fake_profiles(monkeypatch)
     root, p = _track_b_with_report(client, pkg, partial_units=5)
@@ -60,7 +148,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None
     it = view["interpretation"]
-    assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/2"
+    assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/3"
     from reprocrowd import interpretation as assessment
     from reprocrowd.package import Package
     for legacy in ({}, {"policy": "reprocrowd-interpretation/1"}):
@@ -181,9 +269,16 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     verdict_sha = _sha(pkg_a.path("verdict.json"))
     cmp_sha = _sha(pkg_a.path("comparison.json"))
 
-    pv = confined.post(url + "/interpretation:preview", json={})
-    assert pv.status_code == 200, pv.text
-    assert "Computational verdict status:" in pv.json()["prompt"]
+    for audience in ("readers", "authors", "reviewers"):
+        pv = confined.post(url + "/interpretation:preview", json={"audience": audience})
+        assert pv.status_code == 200, pv.text
+        text = pv.json()["prompt"]
+        assert f"## For {audience} " in text and "Computational verdict status:" in text
+        assert "source=descriptive" not in text and "source=linked_check" not in text
+        assert "A matching value or sign cannot establish which calculation produced it" in text
+        assert "The match alone cannot show whether the code used" in text
+        assert "Use this rating for a clean Computational match from unmodified author code with no conflicting evidence" in text
+        assert "Leave out any account of who inspected the code" in text
 
     r = confined.put(url + "/interpretation", json={})
     assert r.status_code == 201, r.text
@@ -214,6 +309,9 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     rep = confined.put(bp + "/report", json={})
     assert rep.status_code == 201 and rep.json()["package_status"] == "blocked" and rep.json()["comparison"] is None
 
+    # No comparison ran, and neither an author-code specification nor a paper was supplied.
+    preview = confined.post(bp + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "For evidence.source choose only from evidence, verdict." in preview
     br = confined.put(bp + "/interpretation", json={})
     assert br.status_code == 201, br.text
     bit = br.json()["interpretation"]
@@ -223,6 +321,117 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     assert bit["claim_assessments"][0]["deterministic_statuses"] == {"T001": "unverifiable_blocked"}
     assert "Interpretive assessment</h2>" in (blocked_dir / "report.html").read_text()
     assert confined.get(bp + "/validation").json()["valid"] is True
+
+
+def test_mixed_local_quote_saved_as_two_verified_citations(confined, pkg_a, tmp_path, monkeypatch):
+    """Replay a live response that quoted both the outcome and the compared values under verdict."""
+    from test_descriptive import _custom_profile
+
+    url = one(confined, pkg_a, tmp_path, -2, "-2")
+    assert confined.put(url + "/report", json={}).status_code == 201
+    verdict = "verdict=verified (exact) prov=unmodified_author_code"
+    comparison = "cmp=match | expected='-2' | reproduced='-2 (-2)'"
+    text = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    assert f"\n    [source=verdict] {verdict}" in text and "\n    [source=comparison] cmp=match" in text
+    _custom_profile(monkeypatch, "mixed", {
+        "overall_assessment": "conclusions_supported", "executive_summary": "The code returned the reported difference.",
+        "scope_and_limitations": [{"topic": "Calculation", "summary": "The calculation is unverified.", "impact": "undetermined",
+                                   "evidence": [{"source": "verdict", "locator": "T001", "quote": f"{verdict} | {comparison}"}]}],
+    })
+    response = confined.put(url + "/interpretation", json={"profile": "mixed"})
+    assert response.status_code == 201, response.text
+    saved = json.loads(pkg_a.path("interpretation.json").read_bytes())
+    assert saved["scope_and_limitations"][0]["evidence"] == [
+        {"source": "verdict", "locator": "T001", "quote": verdict, "verbatim": True},
+        {"source": "comparison", "locator": "T001", "quote": comparison, "verbatim": True},
+    ]
+    html = confined.get(url + "/report").text
+    assert "Verdict · <code>T001</code>" in html and "Comparison · <code>T001</code>" in html
+    assert "Quote unverified" not in html
+
+
+def test_mixed_quote_requires_two_complete_source_specific_matches_for_one_target(tmp_path):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    parts = {"verdict": "- **T001** [number] | verdict=verified\n- **T002** [number] | verdict=failed_verification",
+             "comparison": "- **T001** [number] | cmp=match | expected='-2'\n- **T002** [number] | cmp=deviation"}
+
+    def cite(quote, source="verdict", locator="T001"):
+        item = EvidenceExcerpt(source=source, locator=locator, quote=quote)
+        return interpretation._cite(Package("example", tmp_path), [item], parts)
+
+    for quote in ("cmp=match … verdict=verified", "cmp=match\nverdict=verified"):
+        result = cite(quote, source="comparison")
+        assert [(e.source, e.verbatim) for e in result] == [("comparison", True), ("verdict", True)]
+    for quote in ("verdict=verified | cmp=deviation", "verdict=verified | cmp=match | expected='-9'",
+                  "verdict=verified | invented | cmp=match", "verdict=verified | cmp", "cmp=match",
+                  "**T001** | cmp=match"):
+        [unsplit] = cite(quote)
+        assert not unsplit.verbatim and unsplit.quote == quote and unsplit.source == "verdict"
+    assert not cite("verdict=verified | cmp=deviation", locator="T001, T002")[0].verbatim
+    del parts["comparison"]
+    assert not cite("verdict=verified | cmp=match")[0].verbatim
+
+
+@pytest.mark.parametrize("source,short,actual,other", [
+    ("verdict", "verdict=verified", "verdict=verified_within_rounding", "cmp=rounding_match"),
+    ("verdict", "prov=translated", "prov=translated_with_approved_change", "cmp=match"),
+    ("comparison", "reproduced='-2'", "reproduced='-2  (-2.4)'", "verdict=verified"),
+    ("comparison", "reproduced='-2", "reproduced='-2  (-2.4)'", "verdict=verified"),
+    ("comparison", "cmp=deviation … '-25.1", "cmp=deviation | reproduced='-25.1  (-25.14)'", "verdict=failed_verification"),
+    ("comparison", "expected='<", "expected='< 5 %'", "verdict=verified"),
+    ("comparison", "rep='49", "rep='49 (49.1)'", "verdict=verified"),
+    ("comparison", "rel_error=3.25", "rel_error=3.25%", "verdict=failed_verification"),
+    ("comparison", "units_off=1", "units_off=10", "verdict=failed_verification"),
+    ("comparison", "rel_error=3", "rel_error=3.25%", "verdict=failed_verification"),
+])
+def test_incomplete_fields_never_verify_in_single_mixed_or_linked_quotes(tmp_path, source, short, actual, other):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    second = "comparison" if source == "verdict" else "verdict"
+    parts = {source: f"- **T001** {actual}", second: f"- **T001** {other}",
+             "linked_check": f"[computational/T001] {actual} | {other}"}
+    for cited, locator, quote in [(source, "T001", short), (source, "T001", f"{short} | {other}"),
+                                  ("linked_check", "computational/T001", short)]:
+        item = EvidenceExcerpt(source=cited, locator=locator, quote=quote)
+        [stored] = interpretation._cite(Package("example", tmp_path), [item], parts)
+        assert not stored.verbatim and stored.quote == quote
+
+
+def test_computational_contrast_keeps_raw_output_separate_from_comparison(confined, pkg_a, tmp_path):
+    from test_original_code_e2e import cell
+
+    direction = {"code_label": "without cue minus with cue", "paper_wording": "with cue minus without cue", "statistic": "estimate"}
+    url = one(confined, pkg_a, tmp_path, 50, "-50", m=cell(reversed_contrast=direction), description=direction["paper_wording"])
+    assert confined.put(url + "/report", json={}).status_code == 201
+    text = confined.post(url + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "observed_raw='50'" in text and "cmp=match | expected='-50' | reproduced='-50" in text
+    assert "The code prints this contrast the other way round" in text
+    assert "Never present a converted value as raw output" in text
+    assert "note in result_note or verdict_reason" in text
+
+
+def test_table_notes_identify_the_cell_with_the_reversed_contrast(confined, pkg_a, tmp_path):
+    from test_contrasts import REVERSE, NOTE
+    from test_original_code_e2e import py, writes
+    from test_original_code_run import configure, run_job
+    from test_original_code_stage1 import mapping
+
+    cells = [[{"row": 1, "col": "rt", "reversed_contrast": REVERSE}, {"row": 1, "col": "other"}]]
+    table = mapping(artifact_relpath="res.csv", kind="table_cells", selector={"cells": cells})
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="rt,other\n49,17\n")},
+                       entrypoints=[py()], mappings=[table], targets=[target([["-50", "18"]], type="table")])
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert confined.put(url + "/report", json={}).status_code == 201
+    text = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    reversed_cell, other = [line for line in text.splitlines() if line.startswith("    cell(")]
+    assert "exp='-50' vs rep='49'" in reversed_cell and f"cell_note={NOTE!r}" in reversed_cell
+    assert "rep='17'" in other and "cell_note=" not in other
+    assert "rep shows the output before any sign reversal" in text
 
 
 def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, pkg_a, tmp_path, monkeypatch):
@@ -297,7 +506,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
     assert client.put(p + "/report", json={"partial_units": 5}).status_code == 201
 
     pv = client.post(p + "/interpretation:preview", json={}).json()["prompt"]
-    assert "ML used instead of REML" in pv
+    assert "result_note='ML used instead of REML" in pv
     assert "using ML rather than REML for AIC comparison" in pv
     assert "cell('A', 'M'): exp='512.4' vs rep='599.9' [deviation" in pv
 
@@ -371,7 +580,27 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
         {"topic": "t", "summary": "s", "impact": "negligible", "paper_refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}]})
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
-    assert "paraphrased" in (root / "report.html").read_text()
+    assert "Quote unverified" in (root / "report.html").read_text()
+
+
+@pytest.mark.parametrize("source", ["script", "run_log"])
+def test_continuous_quote_can_omit_prompt_line_numbers_only_within_cited_lines(tmp_path, source):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    parts = {source: "L8: first operation\nL9:     second operation\nL10: third operation\nL11: last operation"}
+
+    def verified(locator, quote):
+        item = EvidenceExcerpt(source=source, locator=locator, quote=quote)
+        return interpretation._cite(Package("example", tmp_path), [item], parts)[0].verbatim
+
+    assert verified("L8-L9", "first operation second operation")
+    assert verified("L8-L9", "first operation L9: second operation")
+    assert not verified("L8", "first operation second operation")
+    assert not verified("L8-L10", "first operation third operation")
+    assert not verified("L8, L10, L11", "first operation third operation")
+    assert verified("L8, L10, L11", "first operation … third operation")
 
 
 def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):
@@ -578,6 +807,16 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     assert {f: _sha(root / f) for f in deterministic} == before
 
 
+def test_report_groups_local_targets_separately_from_linked_targets():
+    from reprocrowd import report
+
+    template = report.template_env().get_template("_report_interpretation.html.j2")
+    macros = template.make_module({"interpretation": None, "interpretation_stale": None, "targets": {"T001", "T002", "T003"}})
+    html = macros.targets_line({"target_ids": ["T001", "recreation/T001", "T002", "T003"]}, show_status=False)
+    assert '<a href="#target-T001">T001–T003</a>, <code>recreation/T001</code>' in html
+    assert "no longer" not in html
+
+
 def test_comparison_digest_leaves_out_the_file_version():
     """Assessments saved before comparison.json had a schema_version recorded a digest without it; they stay current."""
     from reprocrowd.curation import canonical_sha256
@@ -589,3 +828,102 @@ def test_comparison_digest_leaves_out_the_file_version():
     assert cmp.schema_version == "1.0"
     before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
     assert _comparison_digest(cmp) == canonical_sha256(before_the_field)
+
+
+def test_descriptive_only_interpretation_without_targets_or_report(client, tmp_path, monkeypatch):
+    from test_descriptive import _add_fake_profiles as profiles, _create_track_a_fixture_pkg, _custom_profile, _spec_with_license
+
+    profiles(monkeypatch)
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path)
+    _spec_with_license(client, p)
+    problem(client.post(p + "/interpretation:preview", json={}), 409, "report_missing")
+    desc = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert desc.status_code == 201, desc.text
+    before = _sha(root / "descriptive.json")
+    finding = desc.json()["descriptive"]["reported_analyses"][0]
+    ev = {"source": "descriptive", "locator": finding["id"], "quote": finding["title"]}
+    payload = {"overall_assessment": "methods_only", "executive_summary": "Only the methods were examined.",
+               "scope_and_limitations": [{"topic": "Analysis", "impact": "undetermined", "summary": "Numerical result untested.",
+                                          "evidence": [ev]}]}
+    _custom_profile(monkeypatch, "methods", payload)
+    for audience in ("readers", "authors", "reviewers"):
+        request = {"audience": audience, "profile": "methods"}
+        preview = client.post(p + "/interpretation:preview", json=request)
+        assert preview.status_code == 200, preview.text
+        text = preview.json()["prompt"]
+        assert f"## For {audience} " in text and "For evidence.source choose only from descriptive, paper." in text
+        assert "Preserve the paper's wording for associations" in text
+        assert f'[{finding["id"]}] {finding["title"]}' in text
+        assert "hospitalised ~ vaccinated + age_c + sex + ethnicity" not in text
+        generated = client.put(p + "/interpretation", json=request)
+        assert generated.is_success, generated.text
+        saved = client.get(p + "/interpretation").json()
+        assert not saved["stale"] and saved["interpretation"]["overall_assessment"] == "methods_only"
+        assert saved["interpretation"]["scope_and_limitations"][0]["evidence"][0]["verbatim"]
+        assert client.get(p + "/interpretation/prompt").json()["prompt"] == text
+    assert _sha(root / "descriptive.json") == before
+    assert not any((root / f).exists() for f in ("report.html", "comparison.json", "verdict.json", "results_schema.json"))
+    _custom_profile(monkeypatch, "overclaim", payload | {"overall_assessment": "conclusions_supported"})
+    problem(client.put(p + "/interpretation", json={"profile": "overclaim"}), 422, "llm_output_invalid")
+    _custom_profile(monkeypatch, "no-finding", payload | {"scope_and_limitations": []})
+    problem(client.put(p + "/interpretation", json={"profile": "no-finding"}), 422, "llm_output_invalid")
+    note = payload["scope_and_limitations"][0]
+    _custom_profile(monkeypatch, "unsupported", payload | {"scope_and_limitations": [note | {"impact": "negligible"}]})
+    problem(client.put(p + "/interpretation", json={"profile": "unsupported"}), 422, "llm_output_invalid")
+    ev["locator"] = "D999"
+    _custom_profile(monkeypatch, "ghost", payload)
+    problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
+    assert client.delete(p + "/descriptive").status_code == 204
+    assert client.get(p + "/interpretation").json()["stale"]
+    assert client.delete(p + "/interpretation").status_code == 204
+
+
+def test_verified_number_can_come_from_a_different_method(confined, pkg_a, tmp_path, monkeypatch):
+    """Run an actual script. Its median equals the printed number, while the reported mean would be 4."""
+    from test_descriptive import _add_jats, _custom_profile
+    from test_original_code_e2e import cell
+    from test_original_code_run import configure, run_job
+
+    statement = "The mean response time was 2 seconds."
+    ex = _add_jats(confined, f"/v1/packages/{pkg_a.id}", tmp_path / "time.jats.xml",
+                   f"<sec><title>Results</title><p>{statement}</p></sec>")
+    passage = {"extraction": ex, "id": "sec1.p1.s1"}
+    result = {"type": "number", "description": "Mean response time in seconds", "expected": "2", "refs": [passage]}
+    script = """from statistics import median
+from pathlib import Path
+value = median([1, 2, 9])
+Path("res.csv").write_text(f"n\\n{value}\\n")
+"""
+    p, _ = configure(confined, pkg_a, tmp_path, {"a.py": script}, targets=[result], mappings=[cell()])
+    assert run_job(confined, pkg_a, p, runs=2)["status"] == "succeeded"
+    assert confined.put(p + "/report", json={}).status_code == 201
+    citations = {"paper_evidence": [{"extraction": ex, "passage": passage["id"], "quote": statement}],
+                 "code_evidence": [{"path": "inputs/proj/a.py", "line_start": 3, "line_end": 3, "quote": "median([1, 2, 9])"}]}
+    difference = {"dimension": "test", "status": "differs", "paper_says": "Arithmetic mean", "code_does": "Median",
+                  "note": "These are different summaries.", **citations}
+    analysis = {"title": "Response time", "paper_description": statement, "found_in_code": True,
+                "summary": "Different summaries of response time.", "dimensions": [difference], **citations}
+    _custom_profile(monkeypatch, "different", {"reported_analyses": [analysis], "summary": analysis["summary"], "code_only": []})
+    check = confined.put(p + "/descriptive", json={"profile": "different"})
+    assert check.status_code == 201, check.text
+    assert check.json()["descriptive"]["reported_analyses"][0]["status"] == "differs"
+    for audience in ("readers", "authors", "reviewers"):
+        prompt = confined.post(p + "/interpretation:preview", json={"audience": audience}).json()["prompt"]
+        assert statement in prompt and "verdict=verified" in prompt
+        assert "[D01] Response time | differs" in prompt and "Paper: Arithmetic mean | Code: Median" in prompt
+        assert "Never ask people to inspect files" in prompt
+
+
+def test_truncated_checks_keep_only_complete_citable_entries(tmp_path):
+    from reprocrowd.interpretation import _evidence_errors
+    from reprocrowd.interpretation_checks import _entries
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    rows = iter([("D01", "first\n[D99] embedded"), ("D02", "x" * 300), ("D03", "last")])
+    text = _entries(Package("example", tmp_path), rows, 100)
+    assert text.splitlines()[:2] == ["[D01] first [D99] embedded", "[D03] last"]
+    assert "[truncated] 1 entries omitted" in text
+    for locator in ("D99", "D02", "D01] first [D99"):
+        e = EvidenceExcerpt(source="descriptive", locator=locator, quote="embedded")
+        assert _evidence_errors("scope", [e], {"descriptive": text}, set())

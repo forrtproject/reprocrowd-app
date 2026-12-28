@@ -516,12 +516,13 @@ export type OverallAssessment =
   | "conclusions_supported_with_caveats"
   | "conclusions_partially_supported"
   | "conclusions_not_supported"
+  | "methods_only"
   | "unassessable_blocked";
 export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
 export type ReproducibilityClass = "not_reproduced" | "blocked_or_unverifiable" | "reproduced_with_caveat" | "reproduced_minor_difference";
 export type DiscrepancyCategory = "genuine_numerical_discrepancy" | "blocked_missing_materials" | "blocked_environment_or_runtime" | "specification_or_implementation_difference" | "unit_or_label_mismatch" | "paper_reporting_error" | "minor_rounding_or_precision" | "unverified_or_incomplete_extraction";
 export type FalseAssuranceType = "unit_or_scale" | "estimator_or_method" | "contrast_or_label" | "variable_swap" | "scope_boundary" | "other";
-export type EvidenceSource = "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
+export type EvidenceSource = "linked_check" | "descriptive" | "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
 export interface EvidenceExcerpt { source: EvidenceSource; locator: string; quote: string; verbatim: boolean }
 export interface ClaimAssessment {
   title: string;
@@ -564,11 +565,11 @@ export interface ScopeNote {
   evidence: EvidenceExcerpt[];
 }
 export interface Interpretation {
-  schema_version: "1.2";
-  policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
+  schema_version: "1.3";
+  policy: "reprocrowd-interpretation/3" | "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
-    policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
+    policy: "reprocrowd-interpretation/3" | "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
     track: PackageTrack | null;
     results_schema_sha256: string | null;
     results_sha256: string | null;
@@ -605,7 +606,8 @@ export interface Interpretation {
   paper_error_candidates: PaperErrorCandidate[];
   scope_and_limitations: ScopeNote[];
 }
-export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+interface LlmPassRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+export interface InterpretationRequest extends LlmPassRequest { audience?: "readers" | "authors" | "reviewers" }
 export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
 
 export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
@@ -637,7 +639,7 @@ export interface DescriptiveSummary {
 }
 /** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
 export interface DescriptiveBudgets { paper: number; code: number; script: number }
-export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
+export interface DescriptiveRequest extends LlmPassRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "approved_change" | "translated" | "translated_with_approved_change" | "reconstructed";

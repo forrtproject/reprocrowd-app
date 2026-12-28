@@ -179,6 +179,27 @@ def _edited(pkg: Package, m) -> str | None:
     return None
 
 
+def _execution(pkg: Package, m, outdated: str | None) -> tuple[Comparison | None, PackageVerdict | None, str | None]:
+    """Use the same requirements for execution evidence in the overview, badges and interpretations."""
+    if m.get("report") is None or not pkg.path(report.REPORT).is_file():
+        return None, None, "there is no report yet"
+    try:
+        if reason := outdated or _edited(pkg, m):
+            return None, None, reason
+        cmp, v = report.recorded(pkg)
+        return cmp, v, None
+    except ApiError as e:
+        return None, None, e.message
+    except Exception as e:  # a lookup never fails because of the package it looks at
+        log.warning("recorded result of %s unreadable", pkg.id, exc_info=True)
+        return None, None, f"the recorded result can't be read ({e})"
+
+
+def current_execution(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None, str | None]:
+    """Read while holding the extraction and check locks. Descriptive has its own freshness rules."""
+    return _execution(pkg, pkg.load(), _outdated(pkg))
+
+
 def _result(pkg: Package, outdated: str | None) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
     """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete.
     ``outdated``: ``_outdated(pkg)``, found before taking the package's lock."""
@@ -191,20 +212,7 @@ def _result(pkg: Package, outdated: str | None) -> tuple[TrackResult, Comparison
         p = pkg.path(rel)
         return str(p) if p.is_file() else None
 
-    reason = None
-    cmp: Comparison | None = None
-    v: PackageVerdict | None = None
-    if m.get("report") is None or existing(report.REPORT) is None:
-        reason = "there is no report yet"
-    else:
-        try:
-            reason = outdated or _edited(pkg, m)
-            cmp, v = report.recorded(pkg)
-        except ApiError as e:
-            reason = reason or e.message
-        except Exception as e:  # a lookup never fails because of the package it looks at
-            log.warning("recorded result of %s unreadable", pkg.id, exc_info=True)
-            reason = reason or f"the recorded result can't be read ({e})"
+    cmp, v, reason = _execution(pkg, m, outdated)
     desc = None
     if track == "original_code" and existing(descriptive.FILE):
         try:
@@ -218,7 +226,7 @@ def _result(pkg: Package, outdated: str | None) -> tuple[TrackResult, Comparison
                      verdict=existing(verdict.FILE) if track == "original_code" else None,
                      descriptive=desc,
                      descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
-    return tr, (cmp if reason is None else None), (v if reason is None else None)
+    return tr, cmp, v
 
 
 def result(pkg: Package) -> TrackResult:
@@ -468,11 +476,14 @@ def _refresh_other_track(target: Package) -> None:
     fresh = snapshot(target)  # reads the sibling; outside target's lock, as write_report takes it
     if fresh is None:
         return
-    with target.locked():
+    with report.lock_for_update(target):
         jobs.ensure_idle(target)
         stored = report.stored_other_track(target)
-        if stored is not None and (stored.taken_at > fresh.taken_at  # a later update got there first
-                                   or stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"})):
+        if stored is not None and stored.taken_at > fresh.taken_at:
+            return
+        if stored is not None and stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"}):
+            # The same badge can hide a different estimate or method. Withdraw any interpretation of the old evidence.
+            report.reconcile(target)
             return
         html = report.render_html(target, other=fresh)
         with target.edit() as m:
@@ -495,9 +506,10 @@ def update_other(pkg: Package) -> None:
                 log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
             except Exception:
                 log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
-            # If both tracks finished concurrently, pkg's own report may have snapshotted the sibling before its report landed.
-            if pkg.path(report.REPORT).is_file():
-                _refresh_other_track(pkg)
+        # The sibling may have finished a check since we took its snapshot. A Descriptive
+        # check can change the badges here even when the sibling has no report of its own.
+        if pkg.path(report.REPORT).is_file():
+            _refresh_other_track(pkg)
     except ApiError as e:
         log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
     except Exception:

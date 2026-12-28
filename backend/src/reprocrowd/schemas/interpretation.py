@@ -15,15 +15,17 @@ from pydantic import Field, model_validator
 from .common import Model, Vetting
 from .curation import Ref
 
-InterpretationPolicy = Literal["reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
+InterpretationAudience = Literal["readers", "authors", "reviewers"]
+InterpretationPolicy = Literal["reprocrowd-interpretation/3", "reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
 
 ADVISORY_NOTICE = (
-    "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from this package. "
+    "Opt-in LLM-assisted interpretive assessment grounded in cited evidence from the available checks of this paper. "
     "Separate from and does not alter the deterministic comparison (comparison.json) or original-code verdict (verdict.json). "
     "Not peer review and not a certificate of scientific validity."
 )
 
 OverallAssessment = Literal[
+    "methods_only",
     "conclusions_supported",
     "conclusions_supported_with_caveats",
     "conclusions_partially_supported",
@@ -32,6 +34,7 @@ OverallAssessment = Literal[
 ]
 
 OVERALL_LABEL: dict[str, str] = {
+    "methods_only": "Methods only",
     "conclusions_supported": "Conclusions supported",
     "conclusions_supported_with_caveats": "Conclusions supported with caveats",
     "conclusions_partially_supported": "Conclusions partially supported",
@@ -103,6 +106,8 @@ FALSE_ASSURANCE_LABEL: dict[str, str] = {
 }
 
 EvidenceSource = Literal[
+    "descriptive",
+    "linked_check",
     "paper",
     "run_log",
     "comparison",
@@ -125,8 +130,8 @@ class EvidenceExcerpt(Model):
 class CitedEvidence(EvidenceExcerpt):
     """Stored citation, checked by the backend against the context the model was sent."""
 
-    verbatim: bool = Field(description="the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the "
-                                       "context sent to the model; false: a paraphrase or a combination, not checked against the source")
+    verbatim: bool = Field(description="each fragment of the quote was verified in order within the cited entry sent to the model, "
+                                       "allowing differences in case, spacing and typography. False means the exact quote could not be verified.")
 
 
 # ---------- LLM output models (what the model produces) ----------
@@ -136,7 +141,7 @@ class ClaimAssessmentLlm(Model):
     """LLM assessment of a non-reproducible, deviating, blocked, or caveated claim (or homogeneous group of claims)."""
 
     title: str = Field(min_length=1, max_length=240, description="short headline for this claim or group of related claims")
-    target_ids: list[str] = Field(min_length=1, description="frozen target IDs covered by this assessment (must match results_schema.json)")
+    target_ids: list[str] = Field(min_length=1, description="target IDs as displayed, including any linked check prefix")
     reproducibility: ReproducibilityClass
     category: DiscrepancyCategory = Field(description="primary root cause of the discrepancy, block, or caveat")
     impact: ConclusionImpact = Field(description="whether this matters for the paper's reported scientific conclusions")
@@ -150,7 +155,7 @@ class FalseAssuranceFlagLlm(Model):
     """A numeric match or partial result that still carries a substantive unit, estimator, labeling, or scope caveat."""
 
     title: str = Field(min_length=1, max_length=240)
-    target_ids: list[str] = Field(min_length=1, description="frozen target IDs affected (must match results_schema.json)")
+    target_ids: list[str] = Field(min_length=1, description="target IDs as displayed, including any linked check prefix")
     issue_type: FalseAssuranceType
     impact: ConclusionImpact
     explanation: str = Field(min_length=1, max_length=2000, description="why the apparent numeric match/tolerance hides a meaningful caveat")
@@ -185,11 +190,11 @@ class InterpretationLlmOutput(Model):
     """Structured JSON returned by the interpretive-reporting LLM prompt."""
 
     overall_assessment: OverallAssessment
-    executive_summary: str = Field(min_length=1, max_length=3000, description="2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions")
+    executive_summary: str = Field(min_length=1, max_length=3000, description="one paragraph of 2–4 short sentences giving the audience the main takeaway and the decisive evidence")
     claim_assessments: list[ClaimAssessmentLlm] = Field(default_factory=list, description="assessments of non-reproducible, deviating, partial, blocked, failed, or caveated claims")
     false_assurance_flags: list[FalseAssuranceFlagLlm] = Field(default_factory=list, description="numeric matches or partial rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats")
     paper_error_candidates: list[PaperErrorCandidateLlm] = Field(default_factory=list, description="suspected reporting errors or internal inconsistencies in the paper itself (include only with strong concrete evidence)")
-    scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats)")
+    scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="uncovered central claims and consequential limits not already explained elsewhere. Leave empty if none apply")
 
 
 # ---------- Stored artifact models (interpretation.json) ----------
@@ -246,7 +251,7 @@ class InterpretationBasis(Model):
     compare_rounding: Literal["reported"] | int | None = None
     compare_threshold: float | None = Field(default=None, description="the relative tolerance of a comparison recorded up to reprocrowd-compare/11; null since. comparison_content_sha256 covers all settings")
     context_sha256: str | None = Field(default=None, description="hash of the evidence sent to the model (paper excerpts, targets, comparison, "
-                                       "verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale")
+                                       "verdict, execution evidence, scripts, plan, log, descriptive and linked findings): any change to it makes the interpretation stale")
     created_at: datetime
 
 
@@ -265,13 +270,13 @@ class InterpretationProvenance(Model):
                                       "archived), including custom instructions; the report links that saved prompt only while it still matches")
     generated_at: datetime
     duration_ms: int = Field(ge=0)
-    sources_consulted: list[str] = Field(default_factory=list, description="package-relative files included in the prompt context")
+    sources_consulted: list[str] = Field(default_factory=list, description="files included in the prompt context, with linked sources prefixed by package ID")
 
 
 class Interpretation(Model):
     """interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results."""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     policy: InterpretationPolicy = "reprocrowd-interpretation/1"  # older files could omit this field
     advisory_notice: str = ADVISORY_NOTICE
     basis: InterpretationBasis

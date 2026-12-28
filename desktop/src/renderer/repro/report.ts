@@ -5,7 +5,7 @@
 import { taskProvider } from "../profiles";
 import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, pressed, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
@@ -62,8 +62,21 @@ const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported_with_caveats: "Conclusions supported with caveats",
   conclusions_partially_supported: "Conclusions partially supported",
   conclusions_not_supported: "Conclusions not supported",
+  methods_only: "Methods only",
   unassessable_blocked: "Unassessable / blocked",
 };
+
+/** Descriptive can be read without report.html, including the interpretation and its citations. */
+function interpretationFindings(it: InterpretationView["interpretation"]) {
+  const findings = [
+    ...it.claim_assessments.map((x) => [x.title, x.explanation, x.evidence] as const),
+    ...it.false_assurance_flags.map((x) => [x.title, x.explanation, x.evidence] as const),
+    ...it.paper_error_candidates.map((x) => [x.title, x.evidence_of_error, x.evidence] as const),
+    ...it.scope_and_limitations.map((x) => [x.topic, x.summary, x.evidence] as const),
+  ];
+  return findings.map(([title, text, evidence]) => `<details><summary>${esc(title)}</summary><p>${esc(text)}</p>
+    ${evidence.map((e) => `<blockquote>${esc(e.quote)}<br><small>${esc(e.source.replaceAll("_", " "))} · ${esc(e.locator)}${e.verbatim ? "" : " · Quote unverified"}</small></blockquote>`).join("")}</details>`).join("");
+}
 
 export class ReportStep implements Step {
   title = "Report & deposit";
@@ -105,20 +118,39 @@ export class ReportStep implements Step {
     this.sharing = new PaperSharingPanel(w);
   }
 
-  private bindDescriptive(body: HTMLElement) {
+  private bindAssessments(body: HTMLElement) {
+    body.querySelector("#rp-interp-run")?.addEventListener("click", (event) => {
+      if ((event.currentTarget as HTMLElement).ariaDisabled === "true") {
+        body.querySelector<HTMLElement>("#rp-interp-gate")!.hidden = false;
+        return;
+      }
+      this.interpretationDialog();
+    });
+    body.querySelector("#rp-interp-show")?.addEventListener("click", () => this.w.pkg.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
+    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
     body.querySelector("#rp-desc-show")?.addEventListener("click", () => this.w.pkg.reveal("descriptive.json"));
     body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
   }
 
   async load() {
+    // A busy check may already have a saved interpretation. Let the page report the temporary error.
+    const optional = (e: unknown) => {
+      if (e instanceof ApiError && e.code === "checks_busy") throw e;
+      return undefined;
+    };
+    const interpretation = () => this.w.pkg.interpretation().catch((e) =>
+      e instanceof ApiError && e.code === "interpretation_invalid" ? e : optional(e));
     if (this.assessmentOnly) {
-      const [view, profiles, spec] = await Promise.all([
+      const [view, profiles, spec, interp] = await Promise.all([
         this.w.pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
         host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
         this.w.pkg.originalCode().catch(() => undefined),
+        interpretation(),
       ]);
       [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
+      [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.message] : [interp, undefined];
       this.llmProfiles = profiles;
       this.sourceLicense = spec?.source_bundle.license_info;
       return;
@@ -129,9 +161,9 @@ export class ReportStep implements Step {
       this.w.pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
       this.w.pkg.get<Job[]>("/jobs"),
       this.w.pkg.get<ValidationReport>("/validation").catch(() => undefined),
-      this.w.pkg.text("/report").catch(() => undefined),
+      this.w.pkg.text("/report").catch(optional),
       this.w.originalCode ? this.w.pkg.originalCode() : undefined,
-      this.w.pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
+      interpretation(),
       this.w.originalCode ? this.w.pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? e : undefined)) : undefined,
     ]);
     this.manifest = manifest;
@@ -184,8 +216,8 @@ export class ReportStep implements Step {
 
   draw(body: HTMLElement) {
     if (this.assessmentOnly) {
-      body.innerHTML = `<div class="assessment">${this.descriptiveCard()}</div>`;
-      this.bindDescriptive(body);
+      body.innerHTML = `<div class="assessment">${this.descriptiveCard()}${this.interpretationCard()}</div>`;
+      this.bindAssessments(body);
       return;
     }
     const st = this.w.app.state;
@@ -307,11 +339,7 @@ export class ReportStep implements Step {
       }
     });
     body.querySelector("#rp-report-show")?.addEventListener("click", () => this.w.pkg.reveal("report.html"));
-    body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
-    body.querySelector("#rp-interp-show")?.addEventListener("click", () => this.w.pkg.reveal("interpretation.json"));
-    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
-    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
-    this.bindDescriptive(body);
+    this.bindAssessments(body);
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => this.w.pkg.put("/archive", {})));
     body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
       const checked = await this.w.pkg.get<ArchiveInfo>("/archive/status");
@@ -358,29 +386,32 @@ export class ReportStep implements Step {
     const it = view?.interpretation;
     const busy = this.w.running.has("interpretation"); // generating (removing is local, and only disables)
     const removing = this.w.running.has("interpretation-rm");
-    const disabled = !this.report || busy || removing ? "disabled" : "";
+    const available = this.report || (this.descriptive && !this.descriptive.stale);
+    const disabled = busy || removing ? "disabled" : available ? "" : 'aria-disabled="true"';
     const counts = it
       ? [
-          `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
+          it.claim_assessments.length ? `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}` : "",
           it.false_assurance_flags.length ? `${it.false_assurance_flags.length} false-assurance caveat${it.false_assurance_flags.length === 1 ? "" : "s"}` : "",
+          it.scope_and_limitations.length ? `${it.scope_and_limitations.length} scope note${it.scope_and_limitations.length === 1 ? "" : "s"}` : "",
           it.paper_error_candidates.length ? `${it.paper_error_candidates.length} paper-error candidate${it.paper_error_candidates.length === 1 ? "" : "s"}` : "",
         ].filter(Boolean).join(" · ")
       : "";
     return `<section class="card">
-      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span> ${tip("Asks an LLM to explain discrepancies, flag potential false assurances, and weigh impact on the paper's conclusions. Advisory only; never modifies comparison.json or verdict.json.")}</h3>
+      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span> ${tip("Explains the available Computational, Descriptive and Recreation findings for readers, authors or reviewers. Each audience uses the same evidence. The checks stay unchanged.")}</h3>
       ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
-      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
+      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} Regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
-        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
+        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : it.overall_assessment === "methods_only" ? "" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
         <p>${esc(it.executive_summary)}</p>
-        <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${vettingHtml(it.provenance.vetting)} · ${esc(when(it.provenance.generated_at))}</p>
+        ${this.assessmentOnly || !this.report || !(it.basis.comparison_content_sha256 || it.basis.verdict_content_sha256) ? interpretationFindings(it) : ""}
+        <p class="small muted">${counts ? esc(counts) + " · " : ""}Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${vettingHtml(it.provenance.vetting)} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
         <button id="rp-interp-run" class="llm-action${view?.stale ? " primary" : ""}" ${busy ? `aria-busy="true"` : ""} ${disabled}>${busy ? "Generating…" : it ? "Regenerate interpretation…" : "Generate interpretive assessment…"}</button>
         ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
         ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
-      ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
+      ${!available ? `<p id="rp-interp-gate" role="status" class="hint" hidden>Complete the Descriptive check or create a report first.</p>` : ""}
     </section>`;
   }
 
@@ -479,20 +510,20 @@ export class ReportStep implements Step {
   }
 
   private llmPassDialog(opts: {
+    kind: "interpretation" | "descriptive";
     title: string;
     description: string;
     placeholder: string;
     submitLabel: string;
     promptTitle: string;
-    busyKey: "descriptive" | "interpretation";
     busyLabel: string;
-    preview: (req: DescriptiveRequest) => Promise<PromptPreview>;
-    run: (req: DescriptiveRequest) => Promise<unknown>;
+    preview: (req: InterpretationRequest | DescriptiveRequest) => Promise<PromptPreview>;
+    run: (req: InterpretationRequest | DescriptiveRequest) => Promise<unknown>;
     /** Configured default budgets: show per-run paper and code budget fields. */
     budgets?: DescriptiveBudgets;
   }) {
     const st = this.w.app.state;
-    const provider = taskProvider(this.llmProfiles, st.providers, opts.busyKey);
+    const provider = taskProvider(this.llmProfiles, st.providers, opts.kind);
     const dlg = panel("dlg-wide", `<form method="dialog">
       <h3>${esc(opts.title)}</h3>
       <p class="hint">${opts.description}</p>
@@ -501,6 +532,13 @@ export class ReportStep implements Step {
         ${opts.budgets ? `<label title="How many characters of paper text are sent (default ${opts.budgets.paper.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.paper}" style="width:8em" /></label>
         <label title="How many characters of the authors' scripts are sent in total (default ${opts.budgets.code.toLocaleString("en")}, set in the backend configuration under [descriptive]). Scripts that don't fit are left out whole and listed. A larger budget makes the call longer and more expensive.">Code budget (characters) <input name="code_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.code}" style="width:8em" /></label>` : ""}
       </div>
+      ${opts.kind === "interpretation" ? `<label>Audience
+        <select name="audience">
+          <option value="readers">Readers — what the checks mean for the main claims</option>
+          <option value="authors">Authors — whether anything needs clarification or correction</option>
+          <option value="reviewers">Reviewers — which claims the checks substantiate and on what grounds</option>
+        </select>
+      </label>` : ""}
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>
       <menu>
         <button type="button" class="show-prompt">Show prompt</button>
@@ -513,10 +551,17 @@ export class ReportStep implements Step {
       const value = (form.elements.namedItem(name) as HTMLInputElement | null)?.valueAsNumber;
       return value && Number.isFinite(value) && value !== configured ? Math.round(value) : undefined;
     };
-    const req = (): DescriptiveRequest => {
-      return {
+    const req = (): InterpretationRequest | DescriptiveRequest => {
+      const common = {
         ...provider.request,
         instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
+      };
+      if (opts.kind === "interpretation") {
+        const audience = (form.elements.namedItem("audience") as HTMLSelectElement).value as InterpretationRequest["audience"];
+        return { ...common, audience };
+      }
+      return {
+        ...common,
         paper_budget: override("paper_budget", opts.budgets?.paper),
         code_budget: override("code_budget", opts.budgets?.code),
       };
@@ -527,18 +572,18 @@ export class ReportStep implements Step {
     form.addEventListener("submit", (e) => {
       if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
       const body = req();
-      void this.w.busy(opts.busyKey, opts.busyLabel, () => opts.run(body));
+      void this.w.busy(opts.kind, opts.busyLabel, () => opts.run(body));
     });
   }
 
   private interpretationDialog() {
     this.llmPassDialog({
+      kind: "interpretation",
       title: "Opt-in interpretive assessment",
-      description: "Sends working evidence to the selected LLM, including paper excerpts and, for recreations, the generated script and run log (never authors' outputs or run logs). Click <b>Show prompt</b> to inspect what is sent. Writes <code>interpretation.json</code> and updates the working <code>report.html</code> without modifying deterministic files; stays local and is omitted from the shareable ZIP.",
+      description: "This uses paper excerpts, current Descriptive findings and recorded results, including those in the linked package for this paper. A local Recreation report also supplies the generated script and log. The authors’ source files, outputs and logs stay out. Use <b>Show prompt</b> to inspect the request. Generating replaces the interpretation in this package only. The shareable ZIP omits it.",
       placeholder: "e.g. Focus on Model 3 centring or Study 2 exclusions",
       submitLabel: "Generate",
       promptTitle: "Prompt for interpretive assessment",
-      busyKey: "interpretation",
       busyLabel: "Generating interpretive assessment",
       preview: (req) => this.w.pkg.previewInterpretation(req),
       run: (req) => this.w.pkg.runInterpretation(req),
@@ -549,12 +594,12 @@ export class ReportStep implements Step {
     const quotesIncluded = this.sourceLicense?.redistribution_allowed === "yes";
     const budgets = await host.service<DescriptiveBudgets>("/v1/descriptive-budgets").catch(() => undefined);
     this.llmPassDialog({
+      kind: "descriptive",
       title: "Opt-in descriptive reproducibility check",
       description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected provider (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files. The shareable ZIP includes it, labelled as advisory, without the paper quotes.`,
       placeholder: "e.g. Pay special attention to exclusion criteria and REML vs ML",
       submitLabel: "Run check",
       promptTitle: "Prompt for descriptive reproducibility check",
-      busyKey: "descriptive",
       busyLabel: "Running descriptive reproducibility check",
       preview: (req) => this.w.pkg.previewDescriptive(req),
       run: (req) => this.w.pkg.runDescriptive(req),
@@ -600,7 +645,7 @@ export class ReportStep implements Step {
   private async removeDescriptive() {
     const ok = await confirmDialog(
       "Remove descriptive reproducibility check",
-      "<p>Deletes <code>descriptive.json</code> and removes the descriptive reproducibility section from <code>report.html</code>. Deterministic results and any interpretive assessment stay unchanged.</p>",
+      "<p>Deletes <code>descriptive.json</code> and removes the descriptive reproducibility section from <code>report.html</code>. Interpretations based on this check become out of date. The recorded results stay unchanged.</p>",
       "Remove",
       true,
     );

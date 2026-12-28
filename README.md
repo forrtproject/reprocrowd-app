@@ -159,15 +159,23 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     The Computational verdict in `verdict.json` says **Judged by AI** when it relies on a
     model’s mapping, blocker, translation or result-affecting repair and the assessment
     remains unreviewed. Attribution appears once in the summary. Each result keeps its provenance in the underlying records.
-    You can add an advisory
-    **Interpretive assessment** explaining discrepancies and flagging potential false assurances.
+    For an optional **Interpretive assessment**, choose an audience. **Readers** get the
+    implications for the main claims, **Authors** learn whether anything needs
+    clarification or correction, and **Reviewers** see how much weight the
+    check carries for their assessment of the paper.
+    The interpretation brings together the current Computational, Descriptive and Recreation
+    findings for the same paper. You can also interpret a Descriptive check on its own,
+    without running the code. **Methods only** explains how the scripts compare with
+    the paper while leaving numerical reproduction open.
+    **Show prompt** previews the request. Generating again replaces the interpretation
+    in this package and leaves the checks unchanged.
     Open **Descriptive** directly from the paper or from the computational report to compare the
     reported methods with the authors' scripts in `inputs/`. When the paper has a structured extraction,
     parse supplements too so they enter the check. The local report shows the optional
     interpretation below the summary. **View prompt used** opens the actual request, which
     can include manuscript text, code and logs. The
-    [default template](backend/src/reprocrowd/prompts/interpretation.md) has placeholders
-    for this material. The ZIP omits the interpretation and request. It can include the
+    [shared template](backend/src/reprocrowd/prompts/interpretation.md) has placeholders
+    for the audience instructions and evidence. The ZIP omits the interpretation and request. It can include the
     current descriptive check with paper quotes removed. Track A archives include
     `repairs/patch.json` and, for applied repairs, a replay tool. When originals are omitted,
     use the referenced source files with matching hashes.

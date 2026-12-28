@@ -19,13 +19,13 @@ import re
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import ValidationError
 
-from . import attestations, evidence, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
+from . import attestations, evidence, interpretation_checks, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
 from .curation import canonical_sha256
-from .errors import ApiError, conflict, not_found, pydantic_errors
+from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
 from .grounding import (
     atomic_package_update,
@@ -37,6 +37,7 @@ from .grounding import (
     is_verbatim,
     load_extractions,
     load_text_fulltexts,
+    norm,
     truncate_head_tail,
 )
 from .package import Package
@@ -52,6 +53,7 @@ from .schemas.interpretation import (
     EvidenceExcerpt,
     FalseAssuranceFlag,
     Interpretation,
+    InterpretationAudience,
     InterpretationBasis,
     InterpretationLlmOutput,
     InterpretationProvenance,
@@ -104,6 +106,8 @@ def _verdict_digest(v: PackageVerdict | None) -> str | None:
 
 def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[Comparison | None, PackageVerdict | None]:
     m = pkg.load()
+    if cmp is None and v is None and not m.get("report"):
+        return None, None
     if cmp is None and pkg.path("comparison.json").is_file():
         try:
             cmp = versions.read("comparison", pkg.read_json("comparison.json"))
@@ -121,7 +125,9 @@ def _context_of(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) 
     """The context the model would be sent now; None if it can't be built (the basis then differs from any saved one)."""
     try:
         return build_context(pkg, cmp, v)[0]
-    except (ValueError, OSError):
+    except interpretation_checks.ChecksBusy:
+        raise
+    except (ApiError, ValueError, OSError):
         return None
 
 
@@ -130,12 +136,15 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
     """The current basis of an interpretation of ``pkg``: the deterministic files, and the hash of the evidence the model is sent
     (``context``, built here if not given; left out with ``with_context=False``, the cheap part)."""
     m = pkg.load()
-    cmp, v = _recorded_inputs(pkg, cmp, v)
     if with_context and context is None:
         context = _context_of(pkg, cmp, v)
+    if cmp is None and v is None:
+        # A standalone Descriptive check is independent of execution, inputs to the run and frozen targets.
+        return InterpretationBasis(policy="reprocrowd-interpretation/3", track=m.reprocrowd.track,
+                                   context_sha256=context_digest(context) if context is not None else None, created_at=now())
     run = evidence.latest_run(pkg)
     return InterpretationBasis(
-        policy="reprocrowd-interpretation/2",
+        policy="reprocrowd-interpretation/3",
         track=m.reprocrowd.track,
         results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=evidence.digest(pkg, RESULTS),
@@ -185,12 +194,20 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
             return True, f"{FILE} is not readable"
     if saved is None:
         return False, None
-    cmp, v = _recorded_inputs(pkg, cmp, v)
+    if cmp is None and v is None and not (saved.basis.comparison_content_sha256 or saved.basis.verdict_content_sha256):
+        try:
+            cmp, v = _available_results(pkg)
+        except interpretation_checks.ChecksBusy:
+            raise
+        except ApiError as e:
+            return True, e.message
+    else:
+        cmp, v = _recorded_inputs(pkg, cmp, v)
     current = basis(pkg, cmp=cmp, v=v, with_context=False)
     if same_basis(saved.basis, current, context=False):  # cheap part first; then the evidence that was sent
-        if saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
+        if saved.basis.context_sha256 and saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
             return False, None
-        return True, "the stored interpretation is out of date (the evidence it was based on changed: paper excerpts, scripts, plan, log or execution evidence)"
+        return True, "the stored interpretation is out of date (the evidence it was based on changed: paper, workflow, Descriptive findings or linked results)"
     reasons: list[str] = []
     if saved.basis.policy != current.policy:
         reasons.append("the evidence checking policy changed")
@@ -215,16 +232,15 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
 def status(pkg: Package, saved: Interpretation) -> tuple[bool, str | None]:
     """Staleness, and also whether the deterministic report it sits in is still the package's (report.recorded): an assessment
     of a report that has to be regenerated isn't shown either."""
-    from . import report
-
     stale, reason = staleness(pkg, saved)
-    if stale:
+    if stale or not (saved.basis.verdict_content_sha256 or saved.basis.comparison_content_sha256):
         return stale, reason
     try:
-        report.recorded(pkg)
+        if _available_results(pkg) == (None, None):
+            return True, "the deterministic report is out of date"
+    except interpretation_checks.ChecksBusy:
+        raise
     except ApiError as e:
-        if e.code != "report_stale":
-            raise
         return True, f"the deterministic report is out of date ({e.message})"
     return False, None
 
@@ -261,14 +277,19 @@ def require_current_if_present(pkg: Package, *, cmp: Comparison | None = None, v
 # ---------- preconditions ----------
 
 
-def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
-    """Require an existing, current deterministic report before running the interpretive pass."""
-    from . import report
+def _available_results(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
+    """Descriptive remains usable without an execution report, including after a shared extraction changes."""
+    from . import papers
 
-    m = pkg.load()
-    if not m.get("report"):
-        raise conflict("report_missing", "create the deterministic report first (PUT …/report)")
-    return report.recorded(pkg)
+    with interpretation_checks.locked_checks(pkg):
+        cmp, v, reason = papers.current_execution(pkg)
+        if reason is None:
+            return cmp, v
+        if interpretation_checks.current_descriptive(pkg) is not None:
+            return None, None
+        if pkg.load().get("report") is not None:
+            raise conflict("report_stale", reason)
+        raise conflict("report_missing", "Create a report or complete the Descriptive check first.")
 
 
 # ---------- context assembly ----------
@@ -407,7 +428,8 @@ def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset
             if start + offset < hi and end + offset > lo]
 
 
-def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None, *,
+                        linked: bool = False) -> tuple[str, list[_Field]]:
     """Format each target’s comparison and Computational outcome. The summary gives package attribution."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
@@ -437,6 +459,9 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             if c.provenance:
                 v_str += f" prov={c.provenance}"
             parts.append(("verdict", v_str))
+            if r and t.type == "number" and c.observed_raw is not None and not c.derivation:
+                # The comparison may have converted units or reversed the contrast.
+                parts.append(("verdict", f"observed_raw={c.observed_raw!r}"))
         if r:
             parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]
             if error := _error_text(r):
@@ -452,9 +477,10 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             parts.append(("target", f"unit={t.unit!r}"))
         if t.refs:
             parts.append(("target", "refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]"))
-        parts.append(("target", f"desc={t.description!r}"))
+        label = "intended_target" if linked else "desc"
+        parts.append(("target", f"{label}={t.description!r}"))
         if r and r.note:
-            parts.append(("comparison", f"note={r.note!r}"))
+            parts.append(("comparison", f"result_note={r.note!r}"))
         elif t.note:
             parts.append(("target", f"target_note={t.note!r}"))
         if c and c.reason:
@@ -462,8 +488,16 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
         if c and c.figure_attestation:
             att = c.figure_attestation
             parts.append(("verdict", f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})"))
+        # A linked target has a single citation source. For a local target show
+        # each artifact on its own line under the shared target description.
+        separate = c is not None and r is not None and not linked
+        if separate:
+            parts.sort(key=lambda part: ("target", "verdict", "comparison").index(part[0]))
         for i, (owner, value) in enumerate(parts):
-            append(t.id, owner, value, " | " if i else "\n")
+            if separate and i and owner != parts[i - 1][0]:
+                append(t.id, owner, f"    [source={owner}] {value}", "\n")
+            else:
+                append(t.id, owner, value, " | " if i else "\n")
 
         # Include non-matching table cells so the LLM sees exactly what differed inside tables.
         if r and r.cells:
@@ -475,7 +509,8 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                     if cell.status not in MATCHING:
                         col_lbl = headers[ci] if ci < len(headers) else str(ci)
                         dev_s = f", {error}" if (error := _error_text(cell)) else ""
-                        diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]")
+                        note = f" cell_note={cell.reason!r}" if cell.reason else ""
+                        diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]{note}")
             if diffs:
                 for diff in diffs[:_MAX_NON_MATCHING_CELLS]:
                     append(t.id, "comparison", diff, "\n")
@@ -484,7 +519,25 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
     return "".join(chunks) or "(no frozen targets)", fields
 
 
-def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str], dict[str, str]]:
+def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None, *,
+                  checks: interpretation_checks.AdditionalChecks | None = None) -> tuple[str, list[str], dict[str, str]]:
+    """Combine only current checks. Reserve space for complete, individually citable rows from the other checks."""
+    if checks is None:
+        checks = interpretation_checks.collect(pkg)
+    extra = checks.text()
+    if cmp is None and v is None:
+        if "descriptive" not in checks.parts:
+            raise conflict("report_stale", "the Descriptive check is no longer current")
+        paper, sources = _collect_paper_excerpts(pkg, [], set())
+        text = "### Paper excerpts\n" + paper
+        parts = {"paper": paper} if sources else {}
+    else:
+        text, sources, parts = _execution_context(pkg, cmp, v, _CONTEXT_BUDGET - len(extra))
+    return text + extra, sources + checks.sources, parts | checks.parts
+
+
+def _execution_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None,
+                       budget: int) -> tuple[str, list[str], dict[str, str]]:
     """The grounded prompt context for both tracks: (text, package files it draws on, the text sent per evidence source, so that a
     citation is checked against the source it names; a source that wasn't sent has no entry)."""
     m = pkg.load()
@@ -680,11 +733,12 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     # 7. Paper excerpts
     paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
     sources.extend(paper_sources)
-    section("### Paper excerpts (cite using `[extraction:passage_id]`)", ("paper", paper_text))
+    # Keep the absence notice in the context without offering it as a paper to cite.
+    section("### Paper excerpts (cite using `[extraction:passage_id]`)", ("paper" if paper_sources else "", paper_text))
 
     unique_sources = list(dict.fromkeys(sources))
     full = "\n\n".join(sections)
-    text, spans = excerpt(full, _CONTEXT_BUDGET, "context")
+    text, spans = excerpt(full, budget, "context")
     parts: dict[str, str] = {}
 
     def register(src: str, fragment: str) -> None:
@@ -730,24 +784,35 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 # ---------- prompt rendering & preview ----------
 
 
-def _render(context_text: str, *, instructions: str = "", prompt: str | None = None) -> str:
-    tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
+def _render(context_text: str, citation_sources: Iterable[str], *, audience: InterpretationAudience | None = None,
+            instructions: str = "", prompt: str | None = None) -> str:
     extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
-    return llm.render(tpl, {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text},
-                      required=("schema", "context"))
+    values = {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text,
+              "citation_sources": ", ".join(sorted(citation_sources))}
+    if prompt is None:
+        if audience is None:
+            audience = "readers"
+        if audience not in get_args(InterpretationAudience):
+            raise invalid("request_invalid", f"Unknown interpretation audience {audience!r}")
+        prompt = llm.load_prompt(PROMPT_NAME)
+        values["audience"] = llm.load_prompt(f"{PROMPT_NAME}_{audience}").strip()
+    elif audience is not None:
+        raise invalid("request_invalid", "Choose an interpretation audience or provide a custom prompt, not both.")
+    return llm.render(prompt, values, required=("schema", "context"))
 
 
-def render_prompt(pkg: Package, *, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
+def render_prompt(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
-    cmp, v = _require_report(pkg)
-    context_text, sources, _ = build_context(pkg, cmp, v)
-    return _render(context_text, instructions=instructions, prompt=prompt), sources
+    with interpretation_checks.locked_checks(pkg):
+        cmp, v = _available_results(pkg)
+        context_text, sources, parts = build_context(pkg, cmp, v)
+    return _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt), sources
 
 
-def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+def preview(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
             profile: str | None = None, model: str | None = None) -> tuple[str, list[str], str, Any, list[str], str | None]:
     """Build the prompt and resolved LLM command without running anything."""
-    text, sources = render_prompt(pkg, instructions=instructions, prompt=prompt)
+    text, sources = render_prompt(pkg, audience=audience, instructions=instructions, prompt=prompt)
     name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
     return text, sources, name, prof, argv, structured
 
@@ -880,6 +945,12 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
         if not cited.strip():
             errors.append(f"{where}.source: nothing of {e.source!r} was sent")
             continue
+        if e.source in ("descriptive", "linked_check"):
+            if not _cited_entry(e, cited):
+                errors.append(f"{where}.locator: {e.locator!r} was not sent for {e.source}")
+            continue
+        if e.source in ("comparison", "verdict") and "/" in e.locator:
+            errors.append(f"{where}.locator: a linked target requires source linked_check")
         for tid in _TARGET_ID.findall(e.locator):
             if tid not in valid_targets:
                 errors.append(f"{where}.locator: unknown target {tid!r}")
@@ -902,6 +973,8 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     its passages. A row-, line- or passage-based source whose locator names none of them points at nothing (so no quote is verbatim);
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
+    if e.source in ("descriptive", "linked_check"):
+        return next((line for line in lines if line.partition("] ")[0] == f"[{e.locator}"), "")
 
     def selected(indices: Iterable[int]) -> str:
         # Adjacent lines can be quoted continuously. Skipping another line,
@@ -933,13 +1006,54 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     return cited
 
 
+# Values use Python's repr. A space within a value, e.g. the one before the
+# unrounded number in reproduced='-2 (-2.4)', is not a safe place to end it.
+_OPEN_VALUE = re.compile(
+    r"""(?:^|\b(?:expected|reproduced|observed|observed_raw|exp|rep)=)(?:'(?:[^'\\]|\\.)*|"(?:[^"\\]|\\.)*)$"""
+)
+
+
+def _result_quote(quote: str, row: str) -> bool:
+    return (is_verbatim(quote, row, whole_tokens=True)
+            and not any(_OPEN_VALUE.search(fragment.strip()) for fragment in norm(quote).split("...")))
+
+
+def _split_local_quote(e: EvidenceExcerpt, parts: dict[str, str]) -> list[EvidenceExcerpt]:
+    """Recover two citations when a model joins fields from both files for one target.
+
+    Both excerpts must verify independently and unambiguously. Never relabel a
+    wrong-source quote or discard an unmatched fragment to make the rest pass.
+    """
+    if e.source not in ("verdict", "comparison") or not _TARGET_ID.fullmatch(e.locator):
+        return []
+    if not parts.get("verdict") or not parts.get("comparison"):
+        return []
+    rows = {src: _cited_entry(e, parts[src]) for src in ("verdict", "comparison")}
+    for boundary in re.finditer(r"\||…|\.\.\.|\n| +(?=\[source=)", e.quote):
+        left, right = e.quote[:boundary.start()].strip(), e.quote[boundary.end():].strip()
+        for first, second in (("verdict", "comparison"), ("comparison", "verdict")):
+            if (_result_quote(left, rows[first]) and _result_quote(right, rows[second])
+                    and not _result_quote(left, rows[second]) and not _result_quote(right, rows[first])):
+                return [EvidenceExcerpt(source=first, locator=e.locator, quote=left),
+                        EvidenceExcerpt(source=second, locator=e.locator, quote=right)]
+    return []
+
+
 def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> list[CitedEvidence]:
     """Path-sanitized citations, each marked verbatim if every part of its quote (parts joined by '…') is in the entry its locator
     names within the cited source."""
     out = []
     for e in items:
-        out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
-                                 verbatim=is_verbatim(e.quote, _cited_entry(e, _cited_text(e, parts)))))
+        entry = _cited_entry(e, _cited_text(e, parts))
+        verbatim = _result_quote(e.quote, entry) if e.source in ("verdict", "comparison", "linked_check") else is_verbatim(e.quote, entry)
+        if not verbatim and e.source in ("script", "run_log"):
+            # The prompt adds line numbers. A continuous quote can omit them, but
+            # must still respect the cited range and any gaps left by _cited_entry.
+            verbatim = is_verbatim(e.quote, re.sub(r"^L\d+: ", "", entry, flags=re.MULTILINE))
+        split = _split_local_quote(e, parts) if not verbatim else []
+        for item in split or [e]:
+            out.append(CitedEvidence(source=item.source, locator=verdict.public_text(pkg, item.locator)[:200],
+                                     quote=verdict.public_text(pkg, item.quote), verbatim=verbatim or bool(split)))
     return out
 
 
@@ -950,21 +1064,26 @@ def _dedup(seq: list[str]) -> list[str]:
 # ---------- generate / delete ----------
 
 
-def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+def generate(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
              profile: str | None = None, model: str | None = None) -> tuple[Interpretation, bool]:
     """Run the opt-in interpretive LLM pass, check its grounding, save interpretation.json and refresh report.html.
     (interpretation, created): created if there was none before. The context is built once: the prompt, the checks of the
     citations and the basis all use that snapshot, and the commit re-checks the basis (context included) under the lock."""
     from . import report
 
-    jobs.ensure_idle(pkg)
-    cmp, v = _require_report(pkg)
-    paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
-    before = revision(pkg)  # a removal or another generation while the model runs wins over this one
-    valid_targets = {t.id for t in frozen_targets(pkg)}
-    context_text, sources, parts = build_context(pkg, cmp, v)
-    current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
-    prompt_text = _render(context_text, instructions=instructions, prompt=prompt)
+    with interpretation_checks.locked_checks(pkg):
+        jobs.ensure_idle(pkg)
+        cmp, v = _available_results(pkg)
+        has_report = cmp is not None or v is not None
+        if has_report:
+            paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
+        before = revision(pkg)
+        checks = interpretation_checks.collect(pkg)
+        valid_targets = {t.id for t in frozen_targets(pkg)} if has_report else set()
+        valid_targets.update(checks.statuses)
+        context_text, sources, parts = build_context(pkg, cmp, v, checks=checks)
+        current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
+    prompt_text = _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt)
     # The CLI starts in an empty folder, not the package: the package's files aren't its default working directory.
     # That is an exclusion, not confinement: a CLI that can read files may still open absolute paths.
     with tempfile.TemporaryDirectory(prefix="reprocrowd-interpretation-") as cwd:
@@ -980,13 +1099,28 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
 
     ref_errors = _validate_references(pkg, parsed, valid_targets, parts.get("paper", ""))
+    methods_only = not has_report and "linked_check" not in parts
+    if (parsed.overall_assessment == "methods_only") != methods_only:
+        ref_errors.append("Use methods_only exactly when Descriptive is the only check.")
+    if methods_only:
+        notes = parsed.scope_and_limitations
+        if not any(e.source == "descriptive" for note in notes for e in note.evidence):
+            ref_errors.append("Give a methods-only scope note with evidence from the Descriptive check.")
+        if any(note.impact != "undetermined" for note in notes):
+            ref_errors.append("A Descriptive check alone leaves the impact on the results undetermined.")
     for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
         for i, item in enumerate(getattr(parsed, name)):
             ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, parts, valid_targets)
+            if name == "scope_and_limitations" and not item.target_ids:
+                # A note about an untested claim can cite a row to explain what was tested instead.
+                continue
+            for e in item.evidence:
+                if e.source == "linked_check" and e.locator in checks.statuses and e.locator not in item.target_ids:
+                    ref_errors.append(f"{name}[{i}].target_ids: include the linked target {e.locator!r} with its prefix")
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
-    status_map = _deterministic_status_map(cmp, v)  # as the report shows them
+    status_map = _deterministic_status_map(cmp, v) | checks.statuses
 
     def stored(cls, item, statuses: bool = True):
         tids = _dedup(item.target_ids)
@@ -1010,23 +1144,24 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
         scope_and_limitations=[stored(ScopeNote, x, statuses=False) for x in parsed.scope_and_limitations],
     )
 
-    with pkg.locked():  # report writes, removal and archiving take the same lock
+    # Hold both snapshots stable from the last basis check through the local commit.
+    with interpretation_checks.locked_checks(pkg, saving=True):
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("interpretation_changed", "the interpretive assessment was removed or replaced while this one was being generated; nothing was saved")
-        live_cmp, live_v = _require_report(pkg)
+        live_cmp, live_v = _available_results(pkg)
         if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
             raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
         created = pkg.load().get(RESOURCE) is None
-        # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
-        # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
+        # With no local execution report, keep this solely in the assessment view.
         schema_copy = f"schemas/{SCHEMA}.schema.json"  # write_json refreshes the package's copy of the schema
-        with atomic_package_update(pkg, (FILE, report.REPORT, schema_copy)):
+        with atomic_package_update(pkg, [FILE, schema_copy] + ([report.REPORT] if has_report else [])):
             with pkg.edit() as m:  # first the assessment, so that the report's file summary shows it with its hash
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
-            html = report.render_html(pkg, assessment=interp)
+            html = report.render_html(pkg, assessment=interp) if has_report else None
             with pkg.edit() as m:
-                report._put_report(pkg, m, html)
+                if html is not None:
+                    report._put_report(pkg, m, html)
                 m.reprocrowd.interpretation_revision += 1
     return interp, created
 
