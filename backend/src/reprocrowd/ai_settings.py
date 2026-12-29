@@ -98,6 +98,13 @@ def _runs_in_use(pkg: Package, rel: str) -> list[tuple[str, AiChoice | None]]:
             and (call := run.get("call") or {}).get("id") and pkg.path(f"llm-calls/{call['id']}/call.json").is_file()]
 
 
+def _planned(pkg: Package) -> list[tuple[str, AiChoice | None]]:
+    """The extraction runs whose analysis steps the script was written for. They can have been replaced since."""
+    calls = {o["llm_call"] for o in _json(pkg, "analysis_plan.json").get("origins") or [] if o.get("llm_call")}
+    return [(run["id"], _recorded(call)) for run in _json(pkg, "actions.json").get("llm_runs") or [] if (call := run.get("call") or {}).get("id") in calls
+            and pkg.path(f"llm-calls/{call['id']}/call.json").is_file()]
+
+
 def _coded(pkg: Package) -> list[tuple[str, AiChoice | None]]:
     """The last job in which an agent worked on the code."""
     done = [j for j in jobs.list_jobs(pkg) if j.type in ("codegen", "original_code_assist") and j.status == "succeeded"]
@@ -105,9 +112,10 @@ def _coded(pkg: Package) -> list[tuple[str, AiChoice | None]]:
 
 
 def made(pkg: Package) -> dict[Task, list[AiChoice]]:
-    """What this package's results were last made with, by task. The targets and the analysis steps are extracted separately."""
+    """What this package's results were last made with, by task. The targets and the analysis steps are extracted separately. New steps
+    count once the script is written for them: until then the results are those of the earlier ones."""
     shared = papers.extraction_for(pkg) is not None
-    extracted = [_runs_in_use(pkg, rel)[-1:] for rel in ("actions.json", *(() if shared else ("targets.json",)))]
+    extracted = [(_planned(pkg) or _runs_in_use(pkg, "actions.json"))[-1:], *([] if shared else [_runs_in_use(pkg, "targets.json")[-1:]])]
     found: dict[Task, list[AiChoice | None]] = {
         "extraction": [choice for runs in extracted for _, choice in runs],
         "interpretation": [_recorded(_json(pkg, "interpretation.json").get("provenance"))],
@@ -345,13 +353,20 @@ def made_with(pkg: Package, call: str, profile: str | None, model: str | None) -
     return was is None or _alike("extraction", was, _choose("extraction", profile, model))
 
 
-def superseded(pkg: Package, kind: Literal["targets", "actions", "coding"], profile: str | None, model: str | None) -> list[str]:
+def superseded(pkg: Package, kind: Literal["targets", "actions", "plan", "coding"], profile: str | None, model: str | None) -> list[str]:
     """The extraction runs, or the agent's job, that are out of date and that a run with this profile and model replaces. None if that is
-    not what the reproduction is set to: a pass goes on with the settings it started with."""
+    not what the reproduction is set to: a pass goes on with the settings it started with. ``plan``: the runs the script was written for."""
     task: Task = "coding" if kind == "coding" else "extraction"
     state = _load(_home(pkg))
     if state is None or (choice := state.tasks.get(task)) is None or (choice.profile, choice.model) != (profile, model):
         return []
-    found = _coded(pkg) if kind == "coding" else _runs_in_use(pkg, f"{kind}.json")
+    found = _coded(pkg) if kind == "coding" else _planned(pkg) if kind == "plan" else _runs_in_use(pkg, f"{kind}.json")
     old = [name for name, was in found if was and not _current(state, pkg, task, was, choice)]
     return old if found and found[-1][0] in old else []
+
+
+def replanned(pkg: Package, profile: str | None, model: str | None) -> bool:
+    """Whether the targets or steps that the script was written for were made again because the AI settings changed, and not by a person."""
+    calls = {o["llm_call"] for o in _json(pkg, "results_schema.json").get("origins") or [] if o.get("llm_call")}
+    targets = [run for run in _json(pkg, "targets.json").get("llm_runs") or [] if run.get("disabled_reason") == REPLACED and (run.get("call") or {}).get("id") in calls]
+    return bool(targets or superseded(pkg, "plan", profile, model))

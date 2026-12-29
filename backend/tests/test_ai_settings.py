@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from reprocrowd import ai_settings, config, papers
+from reprocrowd import ai_settings, automation, config, papers
 from reprocrowd.config import settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
 from test_api import problem
 from test_automation import new_package, post, settle
 from test_extraction_stage_tracks import study  # noqa: F401
-from test_papers import client, rc, sandboxed, unmasked  # noqa: F401
+from test_papers import FIXTURES, client, rc, sandboxed, unmasked  # noqa: F401
 
 
 @pytest.fixture
@@ -94,7 +94,8 @@ def test_the_default_can_change_during_a_pass(client, tmp_path, other, sandboxed
     assert profiles(client, url) == before
 
 
-def test_starting_again_makes_what_is_out_of_date_again(client, tmp_path, other, sandboxed, unmasked):  # noqa: F811
+@pytest.mark.parametrize("changed", [("extraction", "coding"), ("extraction",)])
+def test_starting_again_makes_what_is_out_of_date_again(client, tmp_path, other, sandboxed, unmasked, changed):  # noqa: F811
     url = new_package(client, tmp_path)
     post(client, url, action="start", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
@@ -105,7 +106,8 @@ def test_starting_again_makes_what_is_out_of_date_again(client, tmp_path, other,
     assert settle(client, url)["status"] == "completed"
     assert [j["id"] for j in client.get(url + "/jobs").json() if j["type"] == "codegen"] == codegen and len(client.get(url + "/targets/runs").json()) == 1
 
-    assert client.patch(url + "/ai-settings", params={"breaking": True}, json={"tasks": {t: {"profile": "other"} for t in ("extraction", "coding")}}).json()["outdated"] == ["recreation"]
+    first = profiles(client, url)
+    assert client.patch(url + "/ai-settings", params={"breaking": True}, json={"tasks": {t: {"profile": "other"} for t in changed}}).json()["outdated"] == ["recreation"]
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed", s
@@ -115,7 +117,35 @@ def test_starting_again_makes_what_is_out_of_date_again(client, tmp_path, other,
         assert (old["disabled"], old["disabled_reason"], new["disabled"]) == (True, ai_settings.REPLACED, False)  # kept, but left out
         assert new["call"]["profile"] == "other" and len(client.get(f"{url}/{kind}").json()) == n
     added = [j for j in client.get(url + "/jobs").json() if j["type"] == "codegen" and j["id"] not in codegen]
-    assert added and {j["profile"] for j in added} == {"other"}
+    assert added and {j["profile"] for j in added} == {{**first, **dict.fromkeys(changed, "other")}["coding"]}  # the script was for other steps
+
+
+def test_a_check_and_its_extraction_are_made_again_one_after_the_other(client, study, other, sandboxed, unmasked, monkeypatch):  # noqa: F811
+    ws, root, source = study
+    ws.add_paper_input(root, FIXTURES / "data.csv")
+
+    def again(**options):
+        return ws.run_paper(root, checks=["recreation"], allow_execution=True, **options)["recreation"]
+    assert again()["status"] == "completed"
+    check = ws.package(ws.paper(root).packages["recreation"].id)
+    source.set_ai_settings("extraction", "other", breaking=True)
+    assert source.ai_settings().outdated == ["extraction", "recreation"]
+    # New steps alone don't make the results current: they are of the script for the earlier ones.
+    with monkeypatch.context() as patch:
+        def refused(*_, **__):
+            raise ApiError(409, "paper_scan_failed", "stopped before the script")
+        patch.setattr(automation.scripts, "write", refused)
+        assert again()["status"] != "completed"
+    assert len(json.loads((Path(check.path) / "actions.json").read_text())["llm_runs"]) == 2 and ws.paper(root).checks["recreation"].status != "completed" and "recreation" in source.ai_settings().outdated
+    # The check comes first, with the extraction as it is, and then once more with the new one.
+    state = again()
+    assert state["status"] == "completed" and any("other AI settings" in w for w in state["warnings"]), state
+    assert source.ai_settings().outdated == ["extraction"]
+    source.extract(breaking=True)
+    assert ws.paper(root).checks["recreation"].status == "stale"
+    state = again()
+    assert state["status"] == "completed", state
+    assert ws.paper(root).checks["recreation"].status == "completed" and source.ai_settings().outdated == []
 
 
 def test_all_checks_of_a_paper_share_them(client, study, other, sandboxed, unmasked):  # noqa: F811

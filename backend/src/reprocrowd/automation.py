@@ -986,7 +986,8 @@ class _Pass:
         if (requested := self.state.options.template) and requested != tpl.id:
             self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")
         missing, stale_targets, stale_plan = self.template_drift(tpl)
-        again = self.code_superseded() and self.script_author() is not None  # all of it an agent's, made with other AI settings
+        # All of it an agent's, and that or what it was written for made with other AI settings.
+        again = (self.code_superseded() or ai_settings.replanned(self.pkg, self.state.options.llm_profile, self.state.options.llm_model)) and self.script_author() is not None
         if not (missing or stale_targets or stale_plan or again):
             return tpl
         try:  # files nobody edited are simply rendered again; edited ones are never kept or overwritten silently
