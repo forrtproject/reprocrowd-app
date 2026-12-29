@@ -244,6 +244,39 @@ def test_inputs(client, pkg):
     assert not (root / "inputs" / "replication").exists()
 
 
+def test_duplicate_zip_paths_rejected_before_extraction(client, pkg, tmp_path, monkeypatch):
+    import zipfile
+
+    source = tmp_path / "duplicate.zip"
+    with zipfile.ZipFile(source, "w") as z:
+        z.writestr("a.csv", b"1")
+        z.writestr("./a.csv", b"2")
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda *args: pytest.fail("started extracting a duplicate archive"))
+    url = f"/v1/packages/{pkg}/inputs"
+    problem(client.post(url, json={"path": str(source)}), 422, "invalid_archive")
+    assert client.get(url).json() == []
+    assert not any((tmp_path / "pkg/inputs").iterdir())
+
+
+@pytest.mark.parametrize("filename", ["data.csv", "replication.zip"])
+def test_input_files_removed_on_manifest_validation_failure(pkg, filename):
+    from pydantic import ValidationError
+    from reprocrowd import inputs
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    source = str(FIXTURES / filename)
+    inputs.add(package, source, None, "", True)
+    manifest = package.manifest_bytes()
+    # A missing file still owns its path in the manifest. Reusing it fails validation on exit from edit().
+    package.path(f"inputs/{filename}").unlink()
+    existing = set(package.path("inputs").rglob("*"))
+    with pytest.raises(ValidationError, match="duplicate resource path"):
+        inputs.add(package, source, None, "", True)
+    assert set(package.path("inputs").rglob("*")) == existing
+    assert package.manifest_bytes() == manifest
+
+
 def test_zip_limits(client, pkg, tmp_path, monkeypatch):
     """Zip bombs and huge archives are refused before anything is unpacked, and nothing is left behind."""
     import zipfile
