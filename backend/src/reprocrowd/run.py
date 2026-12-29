@@ -350,7 +350,12 @@ def _looks_like_clock_num(a: float, b: float, elapsed: float) -> bool:
 
 
 def _rel_diff(a: float, b: float) -> float:
-    return abs(a - b) / max(abs(a), abs(b), 1e-300)
+    scale = max(abs(a), abs(b))
+    if scale == 0:
+        return 0.0
+    if scale < 1e-300:
+        return abs(a - b) / 1e-300
+    return abs(a / scale - b / scale)
 
 
 def _strict(x: Any) -> Any:
@@ -1396,7 +1401,10 @@ def check_results_at(root: Path, pkg: Package, targets: list[Target]) -> tuple[l
     """Errors and warnings of ``root / outputs/results.json``, checked against ``pkg``'s targets and plan."""
     plan = load_plan(pkg)
     try:
-        raw = json.loads((root / RESULTS).read_bytes())
+        def _reject_nonfinite(token: str) -> None:
+            raise ValueError(f"non-finite JSON constant: {token}")
+
+        raw = json.loads((root / RESULTS).read_bytes(), parse_constant=_reject_nonfinite)
     except (OSError, ValueError) as e:
         return [f"not valid JSON: {e}"], []
     try:

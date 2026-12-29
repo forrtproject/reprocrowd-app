@@ -103,3 +103,26 @@ def test_a_configuration_saved_before_the_checks_still_opens():
     assert spec.source_bundle.disclosures[0].path == "/abs/raw.csv" and spec.entrypoints[0].args == ["x"]
     with pytest.raises(ValidationError):
         OriginalCodeSpec.model_validate(old)  # a new save is checked
+
+
+def test_duplicate_curation_ids_and_nonfinite_outputs_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from reprocrowd.schemas.curation import Action, ActionsFile, Target, TargetsFile
+    from reprocrowd.schemas.exports import OutputResult
+
+    t1 = Target(id="T001", type="number", description="a", expected="12", unreferenced=True, note="n")
+    t2 = Target(id="T001", type="number", description="b", expected="32", unreferenced=True, note="n")
+    with pytest.raises(ValidationError, match="duplicate target id"):
+        TargetsFile(manual=[t1, t2])
+
+    a1 = Action(id="A01", kind="analysis", summary="a", produces=[], unreferenced=True, note="n")
+    a2 = Action(id="A01", kind="analysis", summary="b", produces=[], unreferenced=True, note="n")
+    with pytest.raises(ValidationError, match="duplicate action id"):
+        ActionsFile(manual=[a1, a2])
+
+    with pytest.raises(ValidationError, match="finite"):
+        OutputResult(id="T001", value=float("inf"))
+    with pytest.raises(ValidationError, match="finite"):
+        OutputResult(id="T001", table=[["β"], [float("nan")]])

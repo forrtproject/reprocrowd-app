@@ -193,7 +193,7 @@ def use(pkg: Package, *, update: bool = False) -> ExtractionSnapshotRef | None:
             raise conflict("extraction_unavailable", f"{UNAVAILABLE}. Restore or re-register it before updating this check.")
         return None
     now = state(pkg)
-    if now == "current":
+    if now == "current" and extraction_stage.snapshot_ref(pkg) is not None:
         return None
     if now == "outdated" and not update:
         raise conflict("extraction_outdated", f"{OUTDATED}. Bring the check up to date first.", {"extraction": source.id})
@@ -204,7 +204,7 @@ def use(pkg: Package, *, update: bool = False) -> ExtractionSnapshotRef | None:
     try:
         if _fresh(source):
             _adopt(pkg, source)
-            if state(pkg) == "current":
+            if state(pkg) == "current" and extraction_stage.snapshot_ref(pkg) is not None:
                 return None
         if not Curation(source, "targets").effective():
             if now == "unused":

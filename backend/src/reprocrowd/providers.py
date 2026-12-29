@@ -74,17 +74,21 @@ def _events(out: "str | Iterable[str]") -> Iterator[dict]:
 
 def envelope(out: str) -> dict | None:
     """Claude's --output-format json: one JSON object (the last line, if there are several)."""
-    for line in reversed([x for x in out.strip().split("\n") if x.strip()] or [""]):  # not splitlines(): raw U+2028 is valid inside JSON
+    stripped = out.strip()
+    if stripped:
+        try:
+            v = json.loads(stripped)
+            if isinstance(v, dict):
+                return v
+        except ValueError:
+            pass
+    for line in reversed([x for x in stripped.split("\n") if x.strip()] or [""]):  # not splitlines(): raw U+2028 is valid inside JSON
         try:
             v = json.loads(line)
             return v if isinstance(v, dict) else None
         except ValueError:
             continue
-    try:
-        v = json.loads(out)
-        return v if isinstance(v, dict) else None
-    except ValueError:
-        return None
+    return None
 
 
 def answer(out: str, protocol: str) -> str | dict | list:

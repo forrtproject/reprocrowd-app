@@ -545,3 +545,12 @@ def test_extract_prefers_the_registered_template(client, pkg):
 def test_snakemake_odd_line_breaks_keep_values_in_place():
     src = 'rule a01:\n    output: "outputs/a.csv"  # \x0c form feed \x1c\n\nrule a02:\n    input: "outputs/a.csv"\n'
     assert extract_snakemake_dag(src, _ids("A01", "A02")) == {"A01": [], "A02": ["A01"]}
+
+
+def test_snakemake_indented_continuation_keeps_all_edges():
+    src = (
+        'rule a01:\n    output: "outputs/a01.csv"\n'
+        'rule a03:\n    output: "outputs/a03.csv"\n'
+        'rule a02:\n    input: "outputs/a01.csv",\n           "outputs/a03.csv"\n    output: "outputs/a02.csv"\n'
+    )
+    assert extract_snakemake_dag(src, _ids("A01", "A02", "A03")) == {"A01": [], "A02": ["A01", "A03"], "A03": []}

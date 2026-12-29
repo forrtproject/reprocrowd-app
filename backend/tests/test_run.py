@@ -704,3 +704,25 @@ def test_rejected_rerun_leaves_live_outputs_and_manifest_untouched(client, pkg, 
             with pytest.raises(ApiError, match="busy"):
                 run.start(package, runs=runs)
         assert_unchanged()
+
+
+def test_rel_diff_avoids_overflow_and_check_results_rejects_overflow_json(tmp_path):
+    from reprocrowd import run
+    from reprocrowd.package import Package, dump_json, init_package
+    from reprocrowd.schemas.curation import Target
+
+    assert run._rel_diff(1e308, -1e308) == 2.0
+    assert run._rel_diff(0.0, 0.0) == 0.0
+    with pytest.raises(ValueError):
+        dump_json({"diff": float("inf")})
+    with pytest.raises(ValueError):
+        dump_json({"diff": float("nan")})
+
+    pkg_root = tmp_path / "pkg"
+    init_package(pkg_root, "pkg", None)
+    pkg = Package("pkg", pkg_root)
+    (pkg_root / "outputs").mkdir(exist_ok=True)
+    (pkg_root / "outputs" / "results.json").write_text('{"schema_version":"1.0","results":[{"id":"T001","value":1e309}]}')
+    t = Target(id="T001", type="categorical", description="x", expected="inf", unreferenced=True, note="n")
+    errors, _ = run.check_results_at(pkg_root, pkg, [t])
+    assert errors

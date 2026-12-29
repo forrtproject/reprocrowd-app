@@ -340,9 +340,12 @@ def for_agent(pkg: Package, *, blind: bool = True) -> list[str]:
             log.warning("%s: the agent isn't told what the paper leaves open: %s", pkg.id, e.message)
             return []
         actions = {a.id: a for a in _actions(pkg)}
+        paper = _paper(pkg)
+    if f.run is not None and f.run.paper != paper:
+        return []
     clean = BlindView(pkg).redact if blind else str
     out = []
-    for s in _view(f, actions, []).settings:
+    for s in _view(f, actions, [], paper).settings:
         if s.label == "unambiguous" or s.changed_steps:  # a step that changed since: the question may no longer apply
             continue
         line = f"{s.id} ({', '.join(s.actions)}): {s.question}"

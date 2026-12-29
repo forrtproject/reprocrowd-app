@@ -499,3 +499,22 @@ def test_percentage_bounds_require_a_known_scale():
                                 ("proportion", "<.005", "match"), ("%", "<.01", "match")]:
         result = compare([t], {"results": [{"id": t.id, "value": bound, "unit": unit}]}, CompareSettings())
         assert result.rows[0].status == status and bool(result.output_errors) == (status != "match")
+
+
+def test_table_footnote_marks_parse_as_numbers_and_unicode_minus_is_redacted():
+    from reprocrowd.blinding import BlindView, numbers_in
+
+    assert parse_printed("0.52¶").value == Decimal("0.52")
+    assert parse_printed("1.23‖").value == Decimal("1.23")
+    assert parse_printed("4.5#").value == Decimal("4.5")
+    assert parse_printed("0.05ᵃ").value == Decimal("0.05")
+    table = Target(id="T001", type="table", description="Table", expected=[["", "β"], ["Age", "0.52¶"]], unreferenced=True, note="n")
+    res = compare([table], {"results": [{"id": "T001", "table": [["", "β"], ["Age", 0.52]]}]}, CompareSettings())
+    assert res.rows[0].status == "match" and res.rows[0].matched == 1 and res.rows[0].total == 1
+
+    # Blinding recognizes scientific notation with Unicode minus (U+2212).
+    from reprocrowd.blinding import Redactor, withheld_values
+
+    sci = Target(id="T002", type="number", description="Mean = 1.234e−5", expected="1.234e−5", unreferenced=True, note="n")
+    assert any(d == Decimal("0.00001234") for _, _, d in numbers_in("Mean = 1.234e−5"))
+    assert "1.234e−5" not in Redactor(withheld_values([sci]))("Mean = 1.234e−5")

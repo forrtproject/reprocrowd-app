@@ -400,12 +400,16 @@ class _Pass:
         with self.phase_lock:
             self.check_cancel()
             job = launch()
+            # Persist the launched job immediately (including revision_jobs) so a crash before wait()
+            # cannot reset the consumed revision budget on resume.
+            self.stage(stage, job.id)
         return self.wait(stage, job)
 
     def wait(self, stage: Stage, job: Job) -> Job:
         """Follow exactly the job this pass started until it ended and released the package. No timeout of its own: the job
         has its profile's or the run's."""
-        self.stage(stage, job.id)
+        if self.state.job != job.id or self.state.stage != stage:
+            self.stage(stage, job.id)
         asked = False
         while True:
             if (rec := jobs.ended(self.pkg, job.id)) is not None:
