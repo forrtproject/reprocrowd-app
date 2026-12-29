@@ -1472,6 +1472,72 @@ def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypa
     assert settle(client, url)["status"] == "cancelled"
 
 
+def test_resume_refuses_stale_pass_identity_or_updated_at(client, tmp_path, monkeypatch):
+    from reprocrowd import cli
+
+    url = new_package(client, tmp_path)
+    # Client A reviews pass 1 (max_revisions=0).
+    post(client, url, action="start", max_revisions=0)
+    p1 = settle(client, url)
+    assert p1["problem"]["code"] == "execution_consent_required"
+    assert p1["options"]["max_revisions"] == 0
+
+    # Client B discards pass 1 and starts pass 2 (max_revisions=3).
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", max_revisions=3)
+    p2 = settle(client, url)
+    assert p2["problem"]["code"] == "execution_consent_required"
+    assert p2["options"]["max_revisions"] == 3
+    assert p2["started_at"] != p1["started_at"]
+
+    # Client A's resume bound to pass 1 is refused and does not resume pass 2.
+    r = client.post(url + "/automation", json={
+        "action": "resume",
+        "allow_execution": True,
+        "expected_started_at": p1["started_at"],
+        "expected_updated_at": p1["updated_at"],
+    })
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "automation_stale"
+    assert client.get(url + "/automation").json()["status"] == "paused"
+
+    # Resume pass 2 without execution consent so updated_at advances on the same pass.
+    post(client, url, action="resume", allow_execution=False)
+    p2_again = settle(client, url)
+    assert p2_again["started_at"] == p2["started_at"]
+    assert p2_again["updated_at"] != p2["updated_at"]
+
+    # Stale expected_updated_at for the same pass is refused.
+    r = client.post(url + "/automation", json={
+        "action": "resume",
+        "allow_execution": True,
+        "expected_started_at": p2["started_at"],
+        "expected_updated_at": p2["updated_at"],
+    })
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "automation_stale"
+    assert client.get(url + "/automation").json()["status"] == "paused"
+
+    # Matching both timestamps succeeds.
+    post(client, url, action="resume", allow_execution=True,
+         expected_started_at=p2_again["started_at"], expected_updated_at=p2_again["updated_at"])
+    assert settle(client, url)["status"] == "completed"
+
+    # CLI _auto_drive binds resume consent to the paused state's started_at and updated_at.
+    calls: list[dict] = []
+    paused_state = {"status": "paused", "stage": "consent", "started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:01:00Z",
+                    "problem": {"code": "execution_consent_required", "detail": "run?"}}
+    done_state = {"status": "completed", "stage": "done", "started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:02:00Z"}
+    answers = iter([paused_state, done_state])
+    monkeypatch.setattr(cli, "_auto_wait", lambda pkg, state, stop=None: next(answers))
+    monkeypatch.setattr(cli, "_consent_asked", lambda state: state["status"] == "paused")
+    monkeypatch.setattr(cli, "call", lambda method, path, body, params=None: calls.append(body) or done_state)
+    result = cli._auto_drive("pkg", {"action": "start"}, state=paused_state)
+    assert result == done_state
+    assert calls == [{"action": "resume", "allow_execution": True,
+                      "expected_started_at": "2026-01-01T00:00:00Z", "expected_updated_at": "2026-01-01T00:01:00Z"}]
+
+
 @pytest.mark.parametrize("tamper", ["hand_edit", "revert_template"])
 def test_recreation_run_rejects_script_modified_during_dependencies(client, tmp_path, monkeypatch, tamper):
     url = new_package(client, tmp_path)

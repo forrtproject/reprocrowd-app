@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
+from datetime import datetime
 import os
 import threading
 import time
@@ -904,13 +905,19 @@ class PackageHandle:
 
     @_changes
     def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False,
-                 breaking: bool = False, **options: str | None) -> AutomationState:
+                 breaking: bool = False, expected_started_at: datetime | str | None = None,
+                 expected_updated_at: datetime | str | None = None, **options: Any) -> AutomationState:
         """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
         needed. May call models. For this request only, ``allow_execution`` permits installing required R and Python
         packages outside the sandbox and running the analysis. Renew consent on resume. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}), breaking=breaking)
+        payload: dict[str, Any] = {"action": action, "mode": mode, "allow_execution": allow_execution, **options}
+        if expected_started_at is not None:
+            payload["expected_started_at"] = expected_started_at
+        if expected_updated_at is not None:
+            payload["expected_updated_at"] = expected_updated_at
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, payload), breaking=breaking)
 
     @_reads
     def automation(self) -> AutomationState | None:

@@ -1062,6 +1062,8 @@ export interface AutomationRequest extends AutomationOptions {
   action: "start" | "resume";
   mode?: AutomationMode;
   allow_execution?: boolean;
+  expected_started_at?: string | null;
+  expected_updated_at?: string | null;
 }
 
 export interface ExtractionStatus {

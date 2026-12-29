@@ -213,6 +213,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "automation_running": (409, "A Full AI run or an extraction is already running in this package"),
     "automation_paused": (409, "The Full AI run is paused or interrupted; resume it or discard it before starting again"),
     "automation_not_resumable": (409, "There is no paused, interrupted, failed or cancelled Full AI run to resume"),
+    "automation_stale": (409, "The workflow pass changed since you reviewed it; check its current state before resuming"),
     "curation_changed": (409, "The targets or actions changed while linking; resume to link against the current wording"),
     "automation_stopping": (503, "The service is stopping"),
     "automation_elsewhere": (409, "Full AI runs in another process; cancel it there"),

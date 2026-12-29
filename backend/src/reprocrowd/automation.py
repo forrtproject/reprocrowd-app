@@ -58,6 +58,14 @@ class AutomationRequest(AutomationOptions):
     mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review; extraction: save a paper snapshot")
     allow_execution: bool = Field(default=False, description="consent to install missing packages outside the sandbox and run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
+    expected_started_at: datetime | None = Field(default=None, description="resume only: refuse with automation_stale if the current pass has a different started_at")
+    expected_updated_at: datetime | None = Field(default=None, description="resume only: refuse with automation_stale if the pass record changed since it was reviewed")
+
+
+def _same_instant(a: datetime, b: datetime) -> bool:
+    if (a.tzinfo is None) != (b.tzinfo is None):
+        return False
+    return a.astimezone(timezone.utc) == b.astimezone(timezone.utc) if a.tzinfo is not None else a == b
 
 
 class _Pause(Exception):
@@ -174,6 +182,13 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
     if req.action == "resume" and (previous is None or previous.status == "completed"):
         raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled run to resume",
                        {"automation": _dump(previous)})
+    if req.action == "resume":
+        if req.expected_started_at is not None and not _same_instant(previous.started_at, req.expected_started_at):
+            raise conflict("automation_stale", "The workflow pass changed since you reviewed it. Check its current state before resuming.",
+                           {"automation": _dump(previous)})
+        if req.expected_updated_at is not None and not _same_instant(previous.updated_at, req.expected_updated_at):
+            raise conflict("automation_stale", "The workflow state or options changed since you reviewed it. Check its current state before resuming.",
+                           {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
     if (req.mode if req.action == "start" else previous.mode) == "extraction":
         shared_extraction.refuse_own(pkg)
