@@ -1472,6 +1472,196 @@ def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypa
     assert settle(client, url)["status"] == "cancelled"
 
 
+def test_resume_refuses_stale_pass_identity_or_updated_at(client, tmp_path, monkeypatch):
+    from reprocrowd import cli
+
+    url = new_package(client, tmp_path)
+    # Client A reviews pass 1 (max_revisions=0).
+    post(client, url, action="start", max_revisions=0)
+    p1 = settle(client, url)
+    assert p1["problem"]["code"] == "execution_consent_required"
+    assert p1["options"]["max_revisions"] == 0
+
+    # Client B discards pass 1 and starts pass 2 (max_revisions=3).
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", max_revisions=3)
+    p2 = settle(client, url)
+    assert p2["problem"]["code"] == "execution_consent_required"
+    assert p2["options"]["max_revisions"] == 3
+    assert p2["started_at"] != p1["started_at"]
+
+    # Client A's resume bound to pass 1 is refused and does not resume pass 2.
+    r = client.post(url + "/automation", json={
+        "action": "resume",
+        "allow_execution": True,
+        "expected_started_at": p1["started_at"],
+        "expected_updated_at": p1["updated_at"],
+    })
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "automation_stale"
+    assert client.get(url + "/automation").json()["status"] == "paused"
+
+    # Resume pass 2 without execution consent so updated_at advances on the same pass.
+    post(client, url, action="resume", allow_execution=False)
+    p2_again = settle(client, url)
+    assert p2_again["started_at"] == p2["started_at"]
+    assert p2_again["updated_at"] != p2["updated_at"]
+
+    # Stale expected_updated_at for the same pass is refused.
+    r = client.post(url + "/automation", json={
+        "action": "resume",
+        "allow_execution": True,
+        "expected_started_at": p2["started_at"],
+        "expected_updated_at": p2["updated_at"],
+    })
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "automation_stale"
+    assert client.get(url + "/automation").json()["status"] == "paused"
+
+    # Matching both timestamps succeeds.
+    post(client, url, action="resume", allow_execution=True,
+         expected_started_at=p2_again["started_at"], expected_updated_at=p2_again["updated_at"])
+    assert settle(client, url)["status"] == "completed"
+
+    # CLI _auto_drive binds resume consent to the paused state's started_at and updated_at.
+    calls: list[dict] = []
+    paused_state = {"status": "paused", "stage": "consent", "started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:01:00Z",
+                    "problem": {"code": "execution_consent_required", "detail": "run?"}}
+    done_state = {"status": "completed", "stage": "done", "started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:02:00Z"}
+    answers = iter([paused_state, done_state])
+    monkeypatch.setattr(cli, "_auto_wait", lambda pkg, state, stop=None: next(answers))
+    monkeypatch.setattr(cli, "_consent_asked", lambda state: state["status"] == "paused")
+    monkeypatch.setattr(cli, "call", lambda method, path, body, params=None: calls.append(body) or done_state)
+    result = cli._auto_drive("pkg", {"action": "start"}, state=paused_state)
+    assert result == done_state
+    assert calls == [{"action": "resume", "allow_execution": True,
+                      "expected_started_at": "2026-01-01T00:00:00Z", "expected_updated_at": "2026-01-01T00:01:00Z"}]
+
+
+@pytest.mark.parametrize("tamper", ["hand_edit", "revert_template"])
+def test_recreation_run_rejects_script_modified_during_dependencies(client, tmp_path, monkeypatch, tamper):
+    url = new_package(client, tmp_path)
+    pkg_root = Path(client.get(url).json()["path"])
+    saved_template: list[str] = []
+    run_calls: list[object] = []
+
+    real_code = automation._Pass.code
+
+    def capture_template(self, tpl, *args, **kwargs):
+        if not saved_template:
+            saved_template.append((pkg_root / "Snakefile").read_text())
+        return real_code(self, tpl, *args, **kwargs)
+
+    def tamper_during_deps(self, scan):
+        assert self.state.revision_jobs == []
+        script_path = pkg_root / "Snakefile"
+        if tamper == "hand_edit":
+            script_path.write_text(script_path.read_text() + "\n# hand edit during deps\n")
+        else:
+            script_path.write_text(saved_template[0])
+
+    def forbid_run(*args, **kwargs):
+        run_calls.append(args)
+        raise AssertionError("run.start must not be called on modified or reverted scripts")
+
+    monkeypatch.setattr(automation._Pass, "code", capture_template)
+    monkeypatch.setattr(automation._Pass, "dependencies", tamper_during_deps)
+    monkeypatch.setattr(automation.run, "start", forbid_run)
+
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "paused", state
+    assert state["problem"]["code"] == "script_modified", state
+    assert state["problem"]["place"] == "script", state
+    assert run_calls == []
+
+
+def _setup_pending_link_package(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    read = passages.read
+
+    def returned_copy(cur, *args, **kwargs):
+        result = read(cur, *args, **kwargs)
+        if cur.spec.kind == "actions":
+            actions = result[0].items
+            actions[0].summary = excerpt
+            for action in actions:
+                action.kind = "analysis"
+                action.produces = []
+        return result
+
+    monkeypatch.setattr(passages, "read", returned_copy)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "actions")
+    assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
+    return url
+
+
+@pytest.mark.parametrize("stopper", ["cancel", "stop_all"])
+def test_deferred_action_linking_releases_package_lock_for_cancel_and_stop_all(client, tmp_path, monkeypatch, stopper):
+    url = _setup_pending_link_package(client, tmp_path, monkeypatch)
+    pkg = Registry().get("pkg")
+    entered = Event()
+
+    def slow_llm_run(p, task, prompt, *, cancel=None, **kw):
+        if "Match each reproduction target" not in prompt:
+            raise AssertionError(f"unexpected llm.run call before linking: {prompt[:80]!r}")
+        entered.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                raise ApiError(409, "llm_call_cancelled", "Cancelled.")
+            time.sleep(0.01)
+        raise AssertionError("linking LLM call did not observe cancellation promptly")
+
+    monkeypatch.setattr(automation.curation.llm, "run", slow_llm_run)
+    post(client, url, action="resume", allow_execution=True)
+    assert entered.wait(timeout=5.0), "deferred action linking never reached llm.run"
+
+    t0 = time.monotonic()
+    try:
+        if stopper == "cancel":
+            automation.cancel(pkg)
+        else:
+            automation.stop_all()
+        elapsed = time.monotonic() - t0
+    finally:
+        if stopper == "stop_all":
+            automation.start_accepting()
+
+    assert elapsed < 0.5, f"{stopper} was blocked for {elapsed:.3f}s"
+    state = settle(client, url)
+    assert state["status"] == ("cancelled" if stopper == "cancel" else "interrupted"), state
+    run, = runs(client, url, "actions")
+    assert run["request"].get("pending_link") is True
+    assert all(entry["base"]["produces"] == [] for entry in run["entries"])
+
+
+def test_deferred_action_linking_refuses_concurrent_curation_change(client, tmp_path, monkeypatch):
+    url = _setup_pending_link_package(client, tmp_path, monkeypatch)
+    pkg = Registry().get("pkg")
+    cur = automation.curation.Curation(pkg, "actions")
+
+    def mutating_llm_run(p, task, prompt, *, cancel=None, **kw):
+        assert "Match each reproduction target" in prompt
+        # Simulate a user editing an action while the linking call runs outside pkg.locked().
+        automation.curation.Curation(p, "actions").patch("A01", {"summary": "Edited while linking"})
+        raise ValueError("force fallback to verify token check runs even without valid JSON")
+
+    monkeypatch.setattr(automation.curation.llm, "run", mutating_llm_run)
+    with pytest.raises(ApiError) as exc_info:
+        cur.finish_pending_action_links(profile=None, model=None, cancel=Event(), preflight=False)
+    assert exc_info.value.code == "curation_changed"
+    run, = runs(client, url, "actions")
+    assert run["request"].get("pending_link") is True
+    assert all(entry["base"]["produces"] == [] for entry in run["entries"])
+
+
 @pytest.mark.parametrize("when", ["before_report", "after_report"])
 def test_breaking_edit_during_final_run_pauses_instead_of_completing(client, tmp_path, monkeypatch, when):
     from reprocrowd import Workspace

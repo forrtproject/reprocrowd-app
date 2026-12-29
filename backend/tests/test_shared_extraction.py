@@ -430,7 +430,11 @@ def test_an_extraction_pass_of_a_check_is_not_resumed(study):
 
 def test_a_change_that_is_meant_stays_so_after_the_question_to_run(monkeypatch):
     sent = []
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, params=None: sent.append((body["action"], params)) or {})
+    stamp = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(
+        cli, "call",
+        lambda method, path, body=None, params=None: sent.append((body["action"], params)) or {"started_at": stamp, "updated_at": stamp},
+    )
     monkeypatch.setattr(cli, "_auto_wait", lambda pkg, state, stop=None: state)
     answers = iter([True, False])
     monkeypatch.setattr(cli, "_consent_asked", lambda state: next(answers))
