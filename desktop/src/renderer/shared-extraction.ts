@@ -41,6 +41,9 @@ export function sharedStageHtml(s: SharedExtraction, busy = false): string {
     return `<p>This check still has targets of its own, from before all checks of a paper used the same extraction.</p>
       <div class="actions">${update("Use them for the whole paper")}</div>`;
   }
+  if (s.use === "unavailable") {
+    return `<div class="warn-soft" role="status">The paper’s shared extraction is missing, unregistered, or unreadable, so this check cannot update or share its results. Restore or re-register the paper’s extraction package.</div>`;
+  }
   if (s.use === "outdated") {
     return `<div class="warn-soft" role="status">The paper’s extraction changed since this check used it, so its results no longer count. Bring it up to date, then run it again.</div>
       <div class="actions">${update("Bring up to date")}${open("Open the extraction")}</div>`;

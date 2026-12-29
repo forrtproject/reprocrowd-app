@@ -1577,6 +1577,10 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(sharedStageHtml({ ...shared, use: 'outdated' }, true), /id="rp-use-extraction" class="primary" aria-disabled="true" aria-busy="true">Updating/);
   assert.match(sharedStageHtml({ ...shared, use: 'unused', target_count: 0 }), /no targets yet/);
   assert.match(sharedStageHtml({ ...shared, use: 'own' }), /Use them for the whole paper/);
+  const unavailableHtml = sharedStageHtml({ ...shared, extraction: null, use: 'unavailable', target_count: 0, used_by: [] });
+  assert.match(unavailableHtml, /class="warn-soft"/);
+  assert.match(unavailableHtml, /missing, unregistered, or unreadable/);
+  assert.doesNotMatch(unavailableHtml, /rp-use-extraction/);
 
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
@@ -1827,6 +1831,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
   const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
   assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
   assert.deepEqual(withExtraction(ran), ran);
@@ -1995,4 +2000,227 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(settingsSrc, /settingsRequireRestart\(/);
   assert.match(settingsSrc, /const nextCfg = q<HTMLTextAreaElement>\("\[name=becfg\]"\)\.value;[\s\S]*?await host\.saveBackendConfig\(nextCfg\);[\s\S]*?cfg\.backendConfig = nextCfg;/);
   console.log('Publication, shutdown, and settings safety contracts passed.');
+}
+{
+  // Finding 12: cancel before paper extraction registers on backend must abort launch,
+  // and cancel after start retries briefly when the backend has not yet claimed the slot.
+  const { ExtractionRunGuard } = await load('src/renderer/paper-home.ts');
+  {
+    const guard = new ExtractionRunGuard();
+    const token = guard.begin();
+    const messages = [];
+    let backendCalls = 0;
+    const outcome = await guard.requestCancel({
+      cancelOnBackend: async () => { backendCalls++; return { cancelled: true }; },
+      sleep: async () => {},
+      say: (m) => messages.push(m),
+    });
+    assert.equal(outcome, 'aborted_before_start');
+    assert.equal(backendCalls, 0);
+    assert.deepEqual(messages, ['Cancelling before start…']);
+    assert.equal(guard.shouldAbortBeforeStart(token), true);
+    assert.equal(guard.markStartedOnBackend(token), false);
+    assert.equal(guard.finish(token), true);
+    assert.equal(guard.running, false);
+  }
+  {
+    // Superseded token cannot finish or overwrite a newer run.
+    const guard = new ExtractionRunGuard();
+    const t1 = guard.begin();
+    const t2 = guard.begin();
+    assert.equal(guard.shouldAbortBeforeStart(t1), true);
+    assert.equal(guard.markStartedOnBackend(t1), false);
+    assert.equal(guard.finish(t1), false);
+    assert.equal(guard.running, true);
+    assert.equal(guard.isActive(t2), true);
+    assert.equal(guard.markStartedOnBackend(t2), true);
+    assert.equal(guard.finish(t2), true);
+  }
+  {
+    // Cancel after start retries while backend returns cancelled: false and run is still active.
+    const guard = new ExtractionRunGuard();
+    const token = guard.begin();
+    assert.equal(guard.markStartedOnBackend(token), true);
+    const messages = [];
+    let backendCalls = 0;
+    let sleeps = 0;
+    const outcome = await guard.requestCancel({
+      cancelOnBackend: async () => {
+        backendCalls++;
+        return { cancelled: backendCalls >= 3 };
+      },
+      sleep: async () => { sleeps++; },
+      say: (m) => messages.push(m),
+    });
+    assert.equal(outcome, 'cancelled');
+    assert.equal(backendCalls, 3);
+    assert.equal(sleeps, 2);
+    assert.deepEqual(messages, ['Cancellation requested…']);
+    assert.equal(guard.finish(token), true);
+  }
+  {
+    // Retry stops immediately once the run finishes naturally while waiting.
+    const guard = new ExtractionRunGuard();
+    const token = guard.begin();
+    assert.equal(guard.markStartedOnBackend(token), true);
+    const messages = [];
+    let backendCalls = 0;
+    const outcome = await guard.requestCancel({
+      cancelOnBackend: async () => {
+        backendCalls++;
+        return { cancelled: false };
+      },
+      sleep: async () => { guard.finish(token); },
+      say: (m) => messages.push(m),
+    });
+    assert.equal(outcome, 'not_cancelled');
+    assert.equal(backendCalls, 1);
+    assert.deepEqual(messages, []);
+  }
+  {
+    // External running extraction (not launched in this tab) dispatches cancel once without retrying.
+    const guard = new ExtractionRunGuard();
+    let backendCalls = 0;
+    const messages = [];
+    assert.equal(await guard.requestCancel({
+      cancelOnBackend: async () => { backendCalls++; return { cancelled: true }; },
+      sleep: async () => { throw new Error('should not sleep'); },
+      say: (m) => messages.push(m),
+    }), 'cancelled');
+    assert.equal(backendCalls, 1);
+    assert.deepEqual(messages, ['Cancellation requested…']);
+
+    backendCalls = 0;
+    messages.length = 0;
+    assert.equal(await guard.requestCancel({
+      cancelOnBackend: async () => { backendCalls++; return { cancelled: false }; },
+      sleep: async () => { throw new Error('should not sleep'); },
+      say: (m) => messages.push(m),
+    }), 'not_cancelled');
+    assert.equal(backendCalls, 1);
+    assert.deepEqual(messages, []);
+    assert.equal(guard.cancelRequested, false);
+  }
+
+  // Finding 18: descriptive-only stage progress reflects descriptive assessment state, never report.html.
+  // One bundle so forPackage() and Wizard share the same ApiError class.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-desc-stage-'));
+  const entry = path.join(tmpDir, 'entry.ts');
+  fs.writeFileSync(entry, `export { descriptiveStageState, stageReceiptText, Wizard } from ${JSON.stringify(path.resolve('src/renderer/repro/wizard.ts'))};\nexport { forPackage } from ${JSON.stringify(path.resolve('src/renderer/api.ts'))};\n`);
+  const { descriptiveStageState, stageReceiptText, Wizard, forPackage } = await load(entry);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const cases = [
+    { hasReport: false, desc: undefined, expected: 'todo' },
+    { hasReport: true, desc: undefined, expected: 'todo' },
+    { hasReport: false, desc: { descriptive: { policy: 'p' }, stale: false }, expected: 'done' },
+    { hasReport: true, desc: { descriptive: { policy: 'p' }, stale: false }, expected: 'done' },
+    { hasReport: false, desc: { descriptive: { policy: 'p' }, stale: true }, expected: 'outdated' },
+    { hasReport: true, desc: { descriptive: { policy: 'p' }, stale: true }, expected: 'outdated' },
+    { hasReport: false, desc: 'invalid', expected: 'outdated' },
+    { hasReport: true, desc: 'invalid', expected: 'outdated' },
+  ];
+  for (const c of cases) {
+    assert.equal(descriptiveStageState(c.desc), c.expected, JSON.stringify(c));
+  }
+  const assessFacts = { originalCode: true, extractionOnly: false, assessmentOnly: true, inputCount: 2, hasReport: true, hasScript: false };
+  assert.equal(stageReceiptText(0, 'todo', assessFacts), 'Not started');
+  assert.equal(stageReceiptText(0, 'done', assessFacts), 'Assessment ready');
+  assert.equal(stageReceiptText(0, 'outdated', assessFacts), 'Out of date');
+  assert.equal(stageReceiptText(0, 'running', assessFacts), 'Running…');
+
+  // Verify Wizard.readStates wires descriptive() into assessmentOnly state and signatures.
+  {
+    let navStages = [];
+    const wizard = new Wizard({
+      pkg: forPackage('p-desc'),
+      stagesContainer: { addEventListener() {} },
+      autoContainer: {},
+      onStages(s) { navStages = s; },
+      summary: () => ({ track: 'original_code' }),
+      refreshAi: async () => ({ tasks: { extraction: { choice: null, source: 'default', outdated: [] }, coding: { choice: null, source: 'default', outdated: [] } } }),
+    });
+    const drawn = [];
+    const stage0 = { index: 0, open: true, loaded: true, running: new Set(), saves: 0, part: { title: 'Descriptive' }, async render(q) { drawn.push(q); } };
+    Object.assign(wizard, {
+      assessmentOnly: true,
+      stages: [stage0],
+      autoHost: { index: -1, open: false, loaded: false, running: new Set(), saves: 0, async render() {} },
+      auto: { active: false },
+      syncStages() { this.drawNav(this.states); },
+      followingFiles: true,
+    });
+    let descReply = { ok: { data: null } };
+    let manifestReply = { resources: [{ path: 'report.html', hash: 'h1', reprocrowd: { kind: 'report' } }] };
+    const prevCall = window.reprocrowd.call;
+    const prevTimeout = window.setTimeout;
+    window.setTimeout = setTimeout;
+    window.reprocrowd.call = async (_method, [, method, , route]) => {
+      if (method === 'saves') return { ok: 0 };
+      if (route === '/descriptive') return descReply;
+      if (route === '/manifest') return { ok: { data: manifestReply } };
+      if (route === '/jobs') return { ok: { data: [] } };
+      if (route === '/automation') return { ok: { data: null } };
+      if (route === '/targets') return { ok: { data: [] } };
+      if (route === '/provenance') return { ok: { data: null } };
+      return { ok: { data: null } };
+    };
+    try {
+      // report.html exists, descriptive absent -> todo
+      await wizard.refreshStates();
+      assert.equal(navStages[0].state, 'todo');
+      assert.equal(navStages[0].detail, 'Not started');
+      // descriptive becomes current (manifest unchanged) -> done and stage 0 reloads
+      drawn.length = 0;
+      descReply = { ok: { data: { descriptive: { policy: 'reprocrowd-descriptive/6' }, stale: false, stale_reason: null, in_report: false } } };
+      await wizard.refreshStates();
+      assert.equal(navStages[0].state, 'done');
+      assert.equal(navStages[0].detail, 'Assessment ready');
+      assert.deepEqual(drawn, [true]);
+      // descriptive becomes stale (manifest unchanged) -> outdated and stage 0 reloads
+      drawn.length = 0;
+      descReply = { ok: { data: { descriptive: { policy: 'reprocrowd-descriptive/6' }, stale: true, stale_reason: 'code changed', in_report: false } } };
+      await wizard.refreshStates();
+      assert.equal(navStages[0].state, 'stale');
+      assert.equal(navStages[0].detail, 'Out of date');
+      assert.deepEqual(drawn, [true]);
+      // descriptive becomes invalid -> outdated
+      drawn.length = 0;
+      descReply = { err: 'bad json', problem: { status: 422, code: 'descriptive_invalid', detail: 'bad json' } };
+      await wizard.refreshStates();
+      assert.equal(navStages[0].state, 'stale');
+      assert.equal(navStages[0].detail, 'Out of date');
+      assert.deepEqual(drawn, [true]);
+    } finally {
+      window.reprocrowd.call = prevCall;
+      window.setTimeout = prevTimeout;
+    }
+  }
+
+  // new-repro.ts: stale suggested folder resolution must not overwrite a newer suggestion, touched input, or aborted dialog.
+  const { canApplySuggestedFolder } = await load('src/renderer/new-repro.ts');
+  {
+    let seq = 0;
+    let folder = '';
+    const sA = ++seq;
+    const sB = ++seq;
+    // B resolves first
+    if (canApplySuggestedFolder({ touched: false, aborted: false, seq: sB, currentSeq: seq })) folder = 'paper-b';
+    // A resolves later (stale)
+    if (canApplySuggestedFolder({ touched: false, aborted: false, seq: sA, currentSeq: seq })) folder = 'paper-a';
+    assert.equal(folder, 'paper-b');
+    // User edits folder before C resolves
+    const sC = ++seq;
+    if (canApplySuggestedFolder({ touched: true, aborted: false, seq: sC, currentSeq: seq })) folder = 'paper-c';
+    assert.equal(folder, 'paper-b');
+    // Dialog aborted before D resolves
+    const sD = ++seq;
+    if (canApplySuggestedFolder({ touched: false, aborted: true, seq: sD, currentSeq: seq })) folder = 'paper-d';
+    assert.equal(folder, 'paper-b');
+    // Mode switch / clearLookupState bumps seq, invalidating pending request
+    const sE = ++seq;
+    seq++; // clearLookupState
+    if (canApplySuggestedFolder({ touched: false, aborted: false, seq: sE, currentSeq: seq })) folder = 'paper-e';
+    assert.equal(folder, 'paper-b');
+  }
+  console.log('Renderer state race & descriptive stage contracts passed.');
 }

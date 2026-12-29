@@ -328,3 +328,72 @@ def test_hardlinked_record_and_symlinked_jobs_dir_are_rejected(tmp_path):
     (outside / "job-other.json").write_text('{"id":"job-other"}')
     os.symlink(outside, pkg2.root / "jobs", target_is_directory=True)
     assert jobs.records(pkg2, "job-x") == [pkg2.root / "jobs"]
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX process-group cleanup")
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_direct_job_reaps_surviving_process_group_child_on_exit(client, pkg, tmp_path, exit_code):
+    """A direct job whose leader exits (0 or nonzero) leaves no surviving child in its process group."""
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    sentinel = tmp_path / f"child-survived-{exit_code}"
+    ready = tmp_path / f"child-ready-{exit_code}"
+    child_code = f"import pathlib, time; pathlib.Path({str(ready)!r}).write_text('ok'); time.sleep(0.6); pathlib.Path({str(sentinel)!r}).write_text('alive')"
+    leader_code = (
+        f"import pathlib, subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
+        f"end = time.monotonic() + 5; "
+        f"ready = pathlib.Path({str(ready)!r}); "
+        f"\nwhile not ready.exists() and time.monotonic() < end:\n    time.sleep(0.01)\n"
+        f"raise SystemExit({exit_code})"
+    )
+    job = jobs.start(package, jid=jobs.new_id(package), type="run", argv=[sys.executable, "-c", leader_code],
+                     stdin="", timeout_s=15, events_format="text", profile=None, request={}, finish=lambda j: None)
+    done = jobs.wait(package, job.id, timeout=15)
+    assert done.status == ("succeeded" if exit_code == 0 else "failed")
+    assert done.exit_code == exit_code
+    assert ready.exists()
+    time.sleep(1.0)
+    assert not sentinel.exists()
+
+
+def test_direct_job_timeout_bounds_blocked_stdin_write(client, pkg):
+    """A 1 MiB stdin prompt to a child that never reads stdin still times out on schedule and frees the slot."""
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    big_stdin = "x" * (1024 * 1024)
+    t0 = time.monotonic()
+    job = jobs.start(package, jid=jobs.new_id(package), type="run",
+                     argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                     stdin=big_stdin, timeout_s=1, events_format="text", profile=None, request={}, finish=lambda j: None)
+    done = jobs.wait(package, job.id, timeout=15)
+    elapsed = time.monotonic() - t0
+    assert done.status == "timeout", done
+    assert elapsed < 10, f"timed-out job with blocked stdin took {elapsed:.2f}s"
+    assert jobs.active(package) is None
+
+
+def test_direct_job_cancel_bounds_blocked_stdin_write(client, pkg, tmp_path):
+    """Cancelling a direct job blocked writing a 1 MiB stdin prompt terminates cleanly and frees the slot."""
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    started = tmp_path / "started"
+    big_stdin = "y" * (1024 * 1024)
+    code = f"import pathlib, time; pathlib.Path({str(started)!r}).write_text('1'); time.sleep(30)"
+    job = jobs.start(package, jid=jobs.new_id(package), type="run",
+                     argv=[sys.executable, "-c", code],
+                     stdin=big_stdin, timeout_s=30, events_format="text", profile=None, request={}, finish=lambda j: None)
+    end = time.monotonic() + 10
+    while not started.exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    assert started.exists()
+    t0 = time.monotonic()
+    jobs.cancel(package, job.id)
+    done = jobs.wait(package, job.id, timeout=15)
+    elapsed = time.monotonic() - t0
+    assert done.status == "cancelled", done
+    assert elapsed < 10, f"cancelled job with blocked stdin took {elapsed:.2f}s"
+    assert jobs.active(package) is None

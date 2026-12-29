@@ -98,6 +98,11 @@ export interface NewReproOptions {
   onCreated: (folder: string) => void;
 }
 
+/** Pure helper: whether an async folder suggestion may still overwrite the folder input. */
+export function canApplySuggestedFolder(opts: { touched: boolean; aborted: boolean; seq: number; currentSeq: number }): boolean {
+  return !opts.touched && !opts.aborted && opts.seq === opts.currentSeq;
+}
+
 export function newReproDialog(opts: NewReproOptions): void {
   const earlier = opts.earlier;
   const ac = new AbortController();
@@ -187,6 +192,7 @@ export function newReproDialog(opts: NewReproOptions): void {
   let lookedUpDoi = "";
   let seq = 0;
   let detectSeq = 0;
+  let suggestSeq = 0;
   let looking = false;
   let detecting = false;
   let busy = false;
@@ -219,9 +225,12 @@ export function newReproDialog(opts: NewReproOptions): void {
 
   const suggestFolder = async (seed?: string) => {
     if (folderTouched) return;
+    const s = ++suggestSeq;
     const base = seed?.trim() || work?.doi || activeDoiInput().value.trim() || fileIn.value.trim().split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "paper";
     const suggested = await host.suggestFolder(base, earlier?.id).catch(() => folderIn.value);
-    if (!folderTouched && !ac.signal.aborted) folderIn.value = suggested;
+    if (canApplySuggestedFolder({ touched: folderTouched, aborted: ac.signal.aborted, seq: s, currentSeq: suggestSeq })) {
+      folderIn.value = suggested;
+    }
     gate.recheck();
   };
 
@@ -260,6 +269,7 @@ export function newReproDialog(opts: NewReproOptions): void {
   const clearLookupState = () => {
     seq++;
     detectSeq++;
+    suggestSeq++;
     looking = false;
     detecting = false;
     lookedUpDoi = "";
