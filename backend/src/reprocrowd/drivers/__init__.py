@@ -102,18 +102,14 @@ def build_driver(
 
     if kind == "r_script":
         argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_r.R"))]
-        if script_args is None:
-            argv.extend([str(script), nonce, str(sentinel)])
-        else:
-            env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel)}
+        env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel)}
+        if script_args:
             argv.extend(script_args)
     elif kind == "r_markdown":
         argv = [*(runtime or _program("Rscript")), "--vanilla", str(driver_path("run_rmd.R"))]
-        if script_args is None:
-            argv.extend([str(script), str(output), nonce, str(sentinel), str(work)])
-        else:
-            env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel),
-                   "RC_R_WORK": str(work), "RC_R_OUTPUT": str(output)}
+        env = {"RC_R_SCRIPT": str(script), "RC_R_NONCE": nonce, "RC_R_SENTINEL": str(sentinel),
+               "RC_R_WORK": str(work), "RC_R_OUTPUT": str(output)}
+        if script_args:
             argv.extend(script_args)
     elif kind == "python_script":
         argv = [*(runtime or _program("python3")), "-I", "-u", str(driver_path("run_py.py")),

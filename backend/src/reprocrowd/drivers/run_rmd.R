@@ -32,8 +32,8 @@ local({
     knit_root_dir = args[["RC_R_WORK"]],
     envir = new.env(parent = globalenv())
   )
-  if (error_count != 0L) stop("R Markdown contained a chunk error.", call. = FALSE)
-  tmp <- tempfile("rc-sentinel-", tmpdir = dirname(args[["RC_R_SENTINEL"]]))
+  if (error_count != 0L) base::stop("R Markdown contained a chunk error.", call. = FALSE)
+  tmp <- base::tempfile("rc-sentinel-", tmpdir = base::dirname(args[["RC_R_SENTINEL"]]))
   base::writeLines(args[["RC_R_NONCE"]], tmp, useBytes = TRUE)
-  if (!base::file.rename(tmp, args[["RC_R_SENTINEL"]])) stop("Could not write sentinel.", call. = FALSE)
+  if (!base::file.rename(tmp, args[["RC_R_SENTINEL"]])) base::stop("Could not write sentinel.", call. = FALSE)
 })
