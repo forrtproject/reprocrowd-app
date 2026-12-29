@@ -25,19 +25,36 @@ function lastJob(jobs: Job[], type: Job["type"]): StepState {
   return j ? JOB_STATE[j.status] : "todo";
 }
 
-/** What a check made from the paper's extraction no longer counts once that changed: those stages lose their tick. After it was brought up to
- * date, only its results are still from before (`rerun`). What failed, stopped or never ran stays as it is. */
-export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun">): (StepState | undefined)[] {
-  const from = shared?.use === "outdated" || shared?.use === "unavailable" ? 1 : shared?.rerun ? 5 : Infinity;
-  return states.map((st, k) => (k >= from && (k === 1 || st === "done") ? "outdated" : st));
+/** A stage that is out of date puts every stage below it out of date, however those ended: a failure with what was there before says
+ * nothing about what is there now. What runs, or never ran, stays as it is. */
+export function outdatedFrom(states: (StepState | undefined)[], from: number): (StepState | undefined)[] {
+  return states.map((st, k) => (k >= from && (st === "done" || st === "failed" || st === "stopped") ? "outdated" : st));
 }
 
-/** The stages from the first one that was made with other AI settings than the reproduction has now lose their tick. `ownTargets`: the check has
- * targets of its own, from before checks shared an extraction. */
+/** The stages whose state is that of their last job. */
+const STAGE_JOB: Record<number, Job["type"]> = { 3: "original_code_assist", 4: "codegen", 5: "run" };
+
+/** What a check made from the paper's extraction no longer counts once that changed. After it was brought up to date (`rerun`), its results
+ * are still from before, and so is each failure or stop from before it took the change. */
+export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun" | "taken_at">,
+  jobs: Pick<Job, "type" | "created_at">[] = []): (StepState | undefined)[] {
+  if (shared?.use === "outdated" || shared?.use === "unavailable") return outdatedFrom(states, 1).map((st, k) => (k === 1 ? "outdated" : st));
+  if (!shared?.rerun) return states;
+  const taken = shared.taken_at ? Date.parse(shared.taken_at) : NaN;
+  return states.map((st, k) => {
+    if (st === "done") return k >= 5 ? "outdated" : st;
+    if (st !== "failed" && st !== "stopped") return st;
+    const job = [...jobs].reverse().find((j) => j.type === STAGE_JOB[k]);
+    return job && Date.parse(job.created_at) < taken ? "outdated" : st;
+  });
+}
+
+/** The stages from the first one that was made with other AI settings than the reproduction has now are out of date. `ownTargets`: the check has
+ * targets of its own, from before checks shared an extraction. The extraction itself has nothing above it, so a new attempt that failed shows. */
 export function withAiSettings(states: (StepState | undefined)[], ai: Pick<AiSettings, "tasks"> | null, section: "extraction" | "computational" | "recreation", ownTargets = false) {
   const from = Math.min(ai?.tasks.extraction.outdated.includes(section) ? (section === "extraction" || ownTargets ? 1 : 2) : Infinity,
     ai?.tasks.coding.outdated.includes(section) ? (section === "computational" ? 3 : 4) : Infinity);
-  return states.map((st, k) => (k >= from && st === "done" ? "outdated" : st));
+  return section === "extraction" ? states.map((st, k) => (k >= from && st === "done" ? "outdated" : st)) : outdatedFrom(states, from);
 }
 
 const count = (n: number | undefined): StepState | undefined => (n === undefined ? undefined : n > 0 ? "done" : "todo");

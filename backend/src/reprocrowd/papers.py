@@ -20,6 +20,7 @@ import os
 import shutil
 import stat
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -252,6 +253,36 @@ def _outdated(pkg: Package) -> str | None:
     except (ApiError, OSError, ValueError):
         log.warning("the extraction that %s shares is unreadable", pkg.id, exc_info=True)
         return "The paper's extraction can't be read, so it isn't known whether this check's results still count."
+
+
+def _reviewing(pkg: Package, outdated: str | None, state: AutomationState | None) -> bool:
+    """Whether the check only waits for its targets to be reviewed, so that a change leaves nothing of it out of date."""
+    from . import shared_extraction
+
+    return outdated != shared_extraction.UNAVAILABLE and shared_extraction.reviewing(pkg, state)
+
+
+def superseded(pkg: Package, outdated: str | None, at: datetime | None) -> bool:
+    """Whether a failure or stop at ``at`` no longer counts. What a check is made from being out of date puts everything below it out of
+    date, however that ended. Once the check took the changed extraction, only what ended before that is; a later failure is of the new one.
+    ``outdated``: ``_outdated(pkg)``."""
+    from . import ai_settings, extraction_stage, shared_extraction
+
+    if outdated is None:
+        return False
+    if outdated != shared_extraction.RERUN or at is None or ai_settings.outdated(pkg):
+        return True
+    ref = extraction_stage.snapshot_ref(pkg)
+    return ref is None or at < ref.applied_at
+
+
+def outdated_work(pkg: Package) -> str | None:
+    """Why what a check made no longer counts, as its status on the paper's page says, or None. Call it before taking the package's lock."""
+    from . import automation
+
+    if pkg.load().reprocrowd.track not in TRACKS or not (outdated := _outdated(pkg)):
+        return None
+    return None if _reviewing(pkg, outdated, automation.status(pkg)) else outdated
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -889,11 +920,11 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
-    if outdated and (outdated == shared_extraction.UNAVAILABLE
-                     or ((outdated == shared_extraction.CHANGED or outdated == ai_settings.outdated(pkg))
-                         and not shared_extraction.reviewing(pkg, state))):
+    if outdated and outdated != shared_extraction.RERUN and not _reviewing(pkg, outdated, state):
         return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
     if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
+        if outdated == shared_extraction.RERUN and superseded(pkg, outdated, state.updated_at):
+            return CheckResult(status="stale", detail=outdated)
         # Resume is still required even when the user has since fixed the prerequisite.
         if kind == "recreation" and state.problem and state.problem.code == "inputs_missing" and any(
                 r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in pkg.load().by_kind("input")):

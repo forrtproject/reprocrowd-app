@@ -796,7 +796,7 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 .lib-count:empty { margin: 0; }
 .pkg-status .badge.stage { text-transform: none; letter-spacing: 0; font-size: 11.5px; }
 .badge.st-running { background: var(--caution-soft); color: var(--caution); }
-.badge.st-failed { background: var(--warn-soft); color: var(--warn); }
+.badge.st-outdated, .badge.st-failed { background: var(--warn-soft); color: var(--warn); }
 .badge.st-reported, .badge.st-ran { background: var(--accent-soft); color: var(--accent-dark); }
 .badge.st-sandbox { background: #fde7e4; color: #a12a1e; }
 .badge.st-not-run, .badge.st-unknown { background: var(--surface-3); color: var(--ink-soft); }

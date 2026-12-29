@@ -17,6 +17,7 @@ import tempfile
 import threading
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event
 from typing import Any, Callable, Literal
@@ -717,7 +718,8 @@ def apply_snapshot(dst_pkg: Package, snap: ExtractionSnapshot, *, src_pkg: Packa
             if rel != passages.FILE:
                 history.local_saved(dst_pkg, rel)
         ref = ExtractionSnapshotRef(source_package=snap.source_package, snapshot_number=snap.number, snapshot_sha256=snap.sha256,
-                                    taken_at=snap.taken_at, applied_at=now(), document_hashes={d.name: d.sha256 for d in snap.documents},
+                                    taken_at=snap.taken_at, applied_at=datetime.now(timezone.utc),  # full precision, as jobs: it is compared with them
+                                    document_hashes={d.name: d.sha256 for d in snap.documents},
                                     has_person_edits=snap.has_person_edits)
         atomic_write(dst_pkg.path(SNAPSHOT_REF_FILE), dump_json(ref))
         ev = history.record_event(dst_pkg, action="extraction_snapshot_applied", component="extraction",

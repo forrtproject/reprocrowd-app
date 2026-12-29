@@ -12,6 +12,7 @@ Interpretation may read ``outdated`` with both locks already held (nonblocking a
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -28,6 +29,7 @@ Use = Literal["own", "unused", "current", "outdated", "unavailable"]
 CHECKS: dict[papers.Track, BadgeKind] = {"original_code": "computational", "recreation": "recreation"}
 OUTDATED = "The paper's extraction changed since this check used it"
 CHANGED = f"{OUTDATED}. Bring the check up to date."
+RERUN = "The paper's extraction changed, and this check hasn't run with it yet. Run it again."
 UNAVAILABLE = "The paper's shared extraction package is missing, unregistered, or unreadable"
 
 
@@ -38,6 +40,8 @@ class SharedExtraction(BaseModel):
                                         "unavailable: the paper's declared extraction is missing, unregistered, or unreadable. "
                                         "null for the extraction itself")
     rerun: bool = Field(description="this check took a change of the extraction and hasn't run with it yet, so its results are from before")
+    taken_at: datetime | None = Field(default=None, description="when this check took the extraction it has now: what failed or stopped earlier did so with "
+                                      "another one. null while it has taken none")
     target_count: int = Field(description="targets in use in the paper's extraction")
     used_by: list[BadgeKind] = Field(description="the checks that use the extraction as it is now: changing it makes them out of date")
 
@@ -96,7 +100,7 @@ def outdated(pkg: Package) -> str | None:
     shown = report.shown_snapshot(written.read_text(encoding="utf-8")) if written.is_file() else None
     if (curation.target_set_sha256(frozen.results) != curation.target_set_sha256(targets)
             or written.is_file() and (shown is None or shown[1] != ref.snapshot_sha256)):
-        return "The paper's extraction changed, and this check hasn't run with it yet. Run it again."
+        return RERUN
     return None
 
 
@@ -170,7 +174,8 @@ def status(pkg: Package) -> SharedExtraction:
         if not _is_shared(pkg):
             return SharedExtraction(extraction=None, use="own", rerun=False, target_count=0, used_by=[])
         source = pkg
-    return SharedExtraction(extraction=source.id, use=None if source is pkg else (use := state(pkg)),
+    ref = None if source is pkg else extraction_stage.snapshot_ref(pkg)
+    return SharedExtraction(extraction=source.id, use=None if source is pkg else (use := state(pkg)), taken_at=ref and ref.applied_at,
                             rerun=source is not pkg and use == "current" and outdated(pkg) is not None,
                             target_count=len(Curation(source, "targets").effective()), used_by=users(source))
 

@@ -109,11 +109,18 @@ export interface PackageVersion {
   message: string;
 }
 
+export interface JobActivity {
+  status: JobStatus;
+  at: string;
+  /** It ran with an extraction or AI settings that changed since, so how it ended no longer counts. */
+  outdated?: boolean;
+}
+
 export interface PackageActivity {
   created_at: string;
   last_activity_at?: string;
-  last_run: { status: JobStatus; at: string } | null;
-  last_job?: { status: JobStatus; at: string } | null;
+  last_run: JobActivity | null;
+  last_job?: JobActivity | null;
   extraction_status?: AutomationStatus | null;
   has_target_history?: boolean;
   /** Some job records couldn't be read: a later run may be missing from last_run. */
@@ -124,6 +131,10 @@ export interface PackageActivity {
   report_at: string | null;
   deposit: { status: "draft" | "published"; sandbox: boolean } | null;
   automation_status?: AutomationState["status"] | null;
+  /** As for a job. */
+  automation_outdated?: boolean;
+  /** A check's results were made with an extraction or AI settings that changed since. */
+  outdated?: boolean;
   provenance_mode?: ProvenanceMode | null;
 }
 
@@ -1115,6 +1126,8 @@ export interface SharedExtraction {
   use: "own" | "unused" | "current" | "outdated" | "unavailable" | null;
   /** The check took a change of the extraction and hasn't run with it yet. */
   rerun: boolean;
+  /** When the check took the extraction it has now; null while it has taken none. */
+  taken_at?: string | null;
   target_count: number;
   /** The checks that a change to the extraction makes out of date. */
   used_by: Check[];

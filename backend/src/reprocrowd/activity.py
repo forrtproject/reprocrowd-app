@@ -10,6 +10,7 @@ from typing import Literal, get_args
 from pydantic import BaseModel, Field
 
 from . import history, jobs, versions
+from .errors import ApiError
 from .package import Package
 from .schemas.automation import Status as AutomationStatus
 from .schemas.comparison import MATCHING
@@ -85,6 +86,7 @@ def _latest_history_event_at(pkg: Package) -> datetime | None:
 class JobActivity(BaseModel):
     status: JobStatus
     at: datetime = Field(description="when the job ended, or when it started if it is still running or recorded no end")
+    outdated: bool = Field(default=False, description="it ran with an extraction or AI settings that changed since, so how it ended no longer counts")
 
 
 class ComparedCounts(BaseModel):
@@ -113,6 +115,8 @@ class PackageActivity(BaseModel):
     deposit: LatestDeposit | None = Field(default=None, description="the most significant live Zenodo deposit: published on zenodo.org, else a zenodo.org draft, "
                                           "else the latest on the sandbox (published or draft)")
     automation_status: AutomationStatus | None = Field(default=None, description="automation status, treating an abandoned pass as interrupted; None when absent or unreadable")
+    automation_outdated: bool = Field(default=False, description="the automated workflow ended with an extraction or AI settings that changed since, so how it ended no longer counts")
+    outdated: bool = Field(default=False, description="checks: the extraction or AI settings that its results were made with changed since")
     provenance_mode: ProvenanceMode | None = Field(default=None, description="mode recorded in .reprocrowd/history/provenance.json, read-only; None when absent or unreadable")
 
 
@@ -121,7 +125,19 @@ def _recorded(m, path: str):
 
 
 def activity(pkg: Package) -> PackageActivity:
+    """Call it without holding the package's lock: whether a check is out of date depends on the extraction package too."""
+    from . import papers
+
     m = pkg.load()
+    try:
+        outdated = papers.outdated_work(pkg)
+    except (ApiError, OSError, ValueError):
+        log.warning("could not read whether %s is out of date", pkg.root, exc_info=True)
+        outdated = None
+
+    def superseded(status: str | None, at: datetime | None) -> bool:
+        return outdated is not None and status != "running" and papers.superseded(pkg, outdated, _utc(at))
+
     latest = _utc(m.reprocrowd.created_at) or datetime.min.replace(tzinfo=timezone.utc)
 
     def bump(dt: datetime | None) -> None:
@@ -132,7 +148,7 @@ def activity(pkg: Package) -> PackageActivity:
 
     for r in m.resources:
         bump(getattr(r.reprocrowd, "added_at", None))
-    out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest)
+    out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest, outdated=outdated is not None)
     latest_job = None
     latest_run = None
     for f in sorted(pkg.path("jobs").glob("job-*.json")) if pkg.path("jobs").is_dir() else []:
@@ -148,9 +164,11 @@ def activity(pkg: Package) -> PackageActivity:
         if job.type == "run" and (latest_run is None or job.created_at > latest_run.created_at):
             latest_run = job
     if latest_job:
-        out.last_job = JobActivity(status=latest_job.status, at=latest_job.finished_at or latest_job.created_at)
+        out.last_job = JobActivity(status=latest_job.status, at=latest_job.finished_at or latest_job.created_at,
+                                   outdated=superseded(latest_job.status, latest_job.created_at))
     if latest_run:
-        out.last_run = JobActivity(status=latest_run.status, at=latest_run.finished_at or latest_run.created_at)
+        out.last_run = JobActivity(status=latest_run.status, at=latest_run.finished_at or latest_run.created_at,
+                                   outdated=superseded(latest_run.status, latest_run.created_at))
     # Paper extraction runs outside jobs and may leave no automation record.
     from . import extraction_stage
     if progress := extraction_stage.progress(pkg):
@@ -166,6 +184,7 @@ def activity(pkg: Package) -> PackageActivity:
             st = state.status if state else None
         if isinstance(st, str) and st in _AUTOMATION_STATUSES:
             out.automation_status = st  # type: ignore[assignment]
+            out.automation_outdated = superseded(st, _parse_dt(auto.get("updated_at")))
         bump(_parse_dt(auto.get("updated_at")))
         bump(_parse_dt(auto.get("started_at")))
     if (prov := _read_regular_json(pkg, f"{history.FOLDER}/provenance.json")) is not None:

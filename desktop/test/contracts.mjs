@@ -1343,6 +1343,8 @@ console.log('Model scoping, LLM status light, profile validation, sandbox and de
   assert.equal(stageOf(act({ runs_unreadable: true })), 'unknown'); // an unreadable job record may be a run
   assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
   assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
+  assert.equal(stageOf(act({ outdated: true, last_run: { status: 'failed', at: '2026-02-01T00:00:00Z', outdated: true } })), 'outdated');
+  assert.equal(stageOf(act({ outdated: true, last_run: { status: 'failed', at: '2026-02-01T00:00:00Z', outdated: false } })), 'failed');
   assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
   assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: true } })), 'sandbox'); // the sandbox isn't a record
   assert.equal(stageOf(act({ deposit: { status: 'draft', sandbox: false } })), 'draft');
@@ -1875,6 +1877,15 @@ console.log('Activity log, problem reports and banner texts passed.');
       assert.equal(notSuperseded.needsAttention, true);
     }
   }
+  // A check that is out of date is unfinished, however it ended; a failure of what is current still counts.
+  const superseded = { outdated: true, automation_status: "failed", automation_outdated: true, last_job: { ...job("failed"), outdated: true } };
+  assert.equal(status(superseded), "Incomplete");
+  assert.equal(group(superseded).needsAttention, false);
+  assert.equal(status(superseded, report), "Incomplete");
+  assert.equal(status(superseded, { last_job: job("failed") }), "Failed");
+  assert.equal(status({ ...superseded, last_job: job("failed") }), "Failed");
+  assert.equal(status({ ...superseded, last_job: job("running") }), "Running");
+  assert.equal(status({ ...report, outdated: true, automation_status: "completed", automation_outdated: true }), "Incomplete");
   assert.equal(status({ compared: { matched: 1, total: 2 } }), "Incomplete");
   assert.equal(status({ has_target_history: true }), "Incomplete");
   assert.equal(status({ has_target_history: true }, report), "Done");
@@ -1969,17 +1980,28 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('outdated'), 'stale');
   const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
   const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
-  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
+  // Nothing below a stage that is out of date still shows how it ended, in either check; what runs or never ran does.
+  assert.deepEqual(withExtraction(['done', 'done', undefined, 'failed', undefined, 'failed', 'done'], { use: 'outdated', rerun: false }),
+    ['done', 'outdated', undefined, 'outdated', undefined, 'outdated', 'outdated']);
+  assert.deepEqual(withExtraction(['done', 'done', 'done', 'done', 'failed', 'running', 'todo'], { use: 'outdated', rerun: false }),
+    ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'running', 'todo']);
+  // Once it took the change, only failures from before that are out of date.
+  const failedRun = ['done', 'done', 'done', 'done', 'done', 'failed', 'done'], took = { use: 'current', rerun: true, taken_at: '2026-01-02T00:00:00Z' };
+  const runAt = (created_at) => ({ type: 'run', created_at });
+  assert.equal(withExtraction(failedRun, took, [runAt('2026-01-01T00:00:00Z')])[5], 'outdated');
+  assert.deepEqual(withExtraction(failedRun, took, [runAt('2026-01-01T00:00:00Z'), runAt('2026-01-03T00:00:00Z')]).slice(5), ['failed', 'outdated']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
   assert.deepEqual(withExtraction(ran), ran);
   const madeOtherwise = (extraction, coding) => ({ tasks: { extraction: { outdated: extraction }, coding: { outdated: coding } } });
-  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation'), ['done', 'done', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation'), ['done', 'done', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
   assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation', true)[1], 'outdated'); // its own targets
-  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'computational'), ['done', 'done', 'done', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'computational'), ['done', 'done', 'done', 'outdated', 'outdated', 'outdated', 'todo']);
   assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'recreation'), ran); // another check's
   assert.deepEqual(withAiSettings(['done', 'done'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'outdated']);
+  assert.deepEqual(withAiSettings(['done', 'failed'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'failed']); // nothing above it changed
   assert.deepEqual(withAiSettings(ran, null, 'recreation'), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
@@ -1988,6 +2010,8 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(stageReceiptText(1, 'done', baseFacts), '12 targets');
   assert.equal(stageReceiptText(2, 'done', baseFacts), '4 analysis steps');
   assert.equal(stageReceiptText(5, 'running', baseFacts), 'Running…');
+  assert.equal(stageReceiptText(5, 'failed', { ...baseFacts, runStatus: 'failed' }), 'Last run: failed');
+  assert.equal(stageReceiptText(5, 'outdated', { ...baseFacts, runStatus: 'failed' }), 'Needs to run again');
   assert.equal(stageReceiptText(6, 'done', baseFacts), 'Report generated');
   assert.equal(stageReceiptText(1, 'done', { ...baseFacts, extractionOnly: true, targets: 1 }), '1 target extracted');
 

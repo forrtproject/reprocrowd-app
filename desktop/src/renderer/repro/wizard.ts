@@ -84,6 +84,8 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
     if (st === "outdated") return "Out of date";
     return "Not started";
   }
+  // How its last job ended is of what was there before: the stage itself still tells.
+  if (st === "outdated" && (index === 4 || index === 5 || (index === 3 && f.originalCode))) return "Needs to run again";
   switch (index) {
     case 0:
       return f.inputCount ? `${f.inputCount} input file${f.inputCount === 1 ? "" : "s"}` : "No input files yet";
@@ -731,7 +733,7 @@ export class Wizard {
         ]
         : this.assessmentOnly
           ? [descriptiveStageState(descView)]
-          : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
+          : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared, jobs);
       if (!this.assessmentOnly) {
         this.states = withAiSettings(this.states, ai, this.extractionOnly ? "extraction" : this.originalCode ? "computational" : "recreation", !shared?.extraction);
       }
