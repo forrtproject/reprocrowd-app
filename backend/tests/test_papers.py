@@ -897,8 +897,19 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             html = client.get(p + "/report").text
             assert f"<code>{key}</code>" in html and f'href="#target-{key}"' not in html
         payload["false_assurance_flags"][0]["target_ids"] = ["T001"]
-        _custom_profile(monkeypatch, "unprefixed", payload)
-        assert client.put(p + "/interpretation?breaking=true", json={"profile": "unprefixed"}).status_code == 422
+        _custom_profile(monkeypatch, "unlisted", payload)
+        out = client.put(p + "/interpretation?breaking=true", json={"profile": "unlisted"})
+        assert out.is_success, out.text
+        it = out.json()["interpretation"]
+        flag = it["false_assurance_flags"][0]
+        assert flag["target_ids"] == ["T001", key] and key in flag["deterministic_statuses"]
+        assert not it["scope_and_limitations"][0]["target_ids"]
+        assert client.put(p + "/interpretation?breaking=true", json=req).is_success  # the checks below use the joint assessment
+        payload["false_assurance_flags"][0]["target_ids"] = ["T001", f"{check}/T999"]
+        _custom_profile(monkeypatch, "unknown", payload)
+        out = client.put(p + "/interpretation?breaking=true", json={"profile": "unknown"})
+        assert out.status_code == 422 and f"unknown target_id '{check}/T999'" in out.text
+        payload["false_assurance_flags"][0]["target_ids"] = ["T001"]
         evidence[0]["locator"] = "T001"
         _custom_profile(monkeypatch, "ambiguous", payload)
         assert client.put(p + "/interpretation?breaking=true", json={"profile": "ambiguous"}).status_code == 422

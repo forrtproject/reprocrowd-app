@@ -1118,8 +1118,9 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
                 # A note about an untested claim can cite a row to explain what was tested instead.
                 continue
             for e in item.evidence:
+                # Models often cite a linked row without also listing it. The locator already names the target exactly.
                 if e.source == "linked_check" and e.locator in checks.statuses and e.locator not in item.target_ids:
-                    ref_errors.append(f"{name}[{i}].target_ids: include the linked target {e.locator!r} with its prefix")
+                    item.target_ids.append(e.locator)
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
