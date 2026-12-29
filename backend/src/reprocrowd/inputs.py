@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
 
 from .config import settings
-from . import jobs
 from .errors import ApiError, conflict, invalid, not_found
 from .package import Package, slug
 from .schemas.common import now
@@ -129,9 +128,15 @@ def add_upload(pkg: Package, filename: str, data: BinaryIO, role: Role | None, n
     return _add_file(pkg, name, lambda dest: copy_limited(data, dest), UploadOrigin(filename=name), role, note, unpack)
 
 
+def _ensure_idle(pkg: Package) -> None:
+    from . import jobs
+
+    jobs.ensure_idle(pkg)
+
+
 def _add_file(pkg: Package, filename: str, write: Callable[[Path], None], origin, role: Role | None, note: str, unpack: bool) -> list[Resource]:
     with pkg.edit() as m:
-        jobs.ensure_idle(pkg)
+        _ensure_idle(pkg)
         rel = pkg.free_path(f"inputs/{filename}")
         dest = pkg.path(rel)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -170,7 +175,7 @@ def add_directory(pkg: Package, src: Path, role: Role | None, note: str) -> list
         raise invalid("directory_empty", f"{src} contains no regular files")
     out = []
     with pkg.edit() as m:
-        jobs.ensure_idle(pkg)
+        _ensure_idle(pkg)
         base = pkg.free_path(f"inputs/{src.name}")
         origin = LocalOrigin(path=src.name)
         for rel in files:
@@ -247,7 +252,7 @@ def patch(pkg: Package, name: str, changes: dict[str, Any]) -> Resource:
     if unknown:
         raise invalid("schema_invalid", f"cannot change {', '.join(sorted(unknown))}; patchable: role, note, used")
     with pkg.edit() as m:
-        jobs.ensure_idle(pkg)
+        _ensure_idle(pkg)
         r = get(m, name)
         data = r.reprocrowd.model_dump() | {k: ("" if k == "note" and v is None else v) for k, v in changes.items()}
         r.reprocrowd = InputMeta.model_validate(data)
@@ -281,7 +286,7 @@ def _remove(pkg: Package, m: Manifest, tops: list[Resource]) -> list[str]:
 def delete(pkg: Package, name: str) -> list[str]:
     """Delete an input (an archive with all its members). Members can only be marked unused."""
     with pkg.edit() as m:
-        jobs.ensure_idle(pkg)
+        _ensure_idle(pkg)
         r = get(m, name)
         if r.reprocrowd.archive:
             raise conflict("archive_member", f"{name} belongs to {r.reprocrowd.archive}; mark it unused instead (used: false)")
@@ -293,7 +298,7 @@ def delete_many(pkg: Package, which: str) -> list[str]:
     archives none of whose members is used (archives that are partly used stay, with their unused members, since
     members can't be deleted on their own). Returns the names deleted."""
     with pkg.edit() as m:
-        jobs.ensure_idle(pkg)
+        _ensure_idle(pkg)
         res = m.by_kind("input")
         members: dict[str, list[Resource]] = {}
         for r in res:
