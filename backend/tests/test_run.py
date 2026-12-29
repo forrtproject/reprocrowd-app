@@ -252,7 +252,7 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
     assert (job["status"], job["exit_code"]) == ("failed", 0), job
     assert job["error"] == "1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001"
     det = job["result"]["determinism"]
-    assert det["status"] == "failed" and det["summary"] == "Run 1 gave errors instead of values, so run 2 did not start."
+    assert det["status"] == "failed" and det["summary"] == "Run 1 gave errors instead of values, so the runs were not compared."
     assert json.loads((root / "jobs" / job["id"] / "problems.json").read_text()) == [{"missing": ["T001"], "table": ["T003"], "omitted": ["T004"]}]
     assert client.get(P + "/attempts").json()["record"]["attempts"][0]["runs"][0]["status"] == "run_failed"
 
@@ -597,6 +597,25 @@ Path('outputs/results.json').write_text({payload!r})
     assert job2["status"] == "failed", job2
     assert job2["result"]["determinism"]["status"] == "failed"
     assert "outputs/stale.txt" in (job2["error"] or "")
+
+
+def test_parallel_run1_error_summary_does_not_claim_run2_never_started(client, pkg):
+    """When parallel runs both execute and run 1 writes an error instead of a value, the summary must not say run 2 did not start."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    script = (
+        "print('REPEAT_STARTED', flush=True)\n"
+        + _results_script('{"id": "T001", "value": None, "step": "A01", "note": "not computed: step A01 failed (ValueError: bad)"}')
+    )
+    (root / "Snakefile").write_text(snakefile(script))
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    out = client.get(f"{P}/jobs/{job['id']}/stdout").text
+    part1, part2 = out.split("=== Determinism check: run 2 of 2 ===", 1)
+    assert "REPEAT_STARTED" in part1 and "REPEAT_STARTED" in part2
+    det = job["result"]["determinism"]
+    assert det["status"] == "failed"
+    assert "did not start" not in det["summary"]
+    assert det["summary"] == "Run 1 gave errors instead of values, so the runs were not compared."
 
 
 def test_rejected_rerun_leaves_live_outputs_and_manifest_untouched(client, pkg, monkeypatch):

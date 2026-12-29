@@ -855,6 +855,7 @@ def _start_parallel_runs(
         state: dict[str, Any] = {
             "r1": ("failed", None, 0.0, False),
             "r2": ("failed", None, 0.0, False),
+            "r2_started": False,
             "start_error": None,
             "before_snapshot": {},
             "pre_caches": set(),
@@ -869,10 +870,13 @@ def _start_parallel_runs(
             ctx2 = ctx.sub(stdout=ctx.stdout, abort=abort)
 
             def run_one(resolved: list[str], cwd: Path, proc_env: dict[str, str], out_stream: Any,
-                        repeat_ctx: jobs.JobContext, sibling_ctx: jobs.JobContext) -> tuple[str, int | None, float, bool]:
+                        repeat_ctx: jobs.JobContext, sibling_ctx: jobs.JobContext,
+                        *, is_run2: bool = False) -> tuple[str, int | None, float, bool]:
                 try:
                     with repeat_ctx.process(resolved, cwd=cwd, stdin=subprocess.DEVNULL,
                                             stdout=out_stream, stderr=subprocess.STDOUT, env=proc_env) as proc:
+                        if is_run2:
+                            state["r2_started"] = True
                         while True:
                             if terminal := repeat_ctx.stop_status():
                                 return terminal, proc.poll(), time.monotonic(), False
@@ -906,7 +910,7 @@ def _start_parallel_runs(
             with tempfile.TemporaryFile(mode="w+b", buffering=0) as out2:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     fut1 = pool.submit(contextvars.copy_context().run, run_one, resolved1, stage1.root, proc_env1, ctx.stdout, ctx1, ctx2)
-                    fut2 = pool.submit(contextvars.copy_context().run, run_one, resolved2, stage2.root, proc_env2, out2, ctx2, ctx1)
+                    fut2 = pool.submit(contextvars.copy_context().run, run_one, resolved2, stage2.root, proc_env2, out2, ctx2, ctx1, is_run2=True)
                     state["r1"] = fut1.result()
                     state["r2"] = fut2.result()
 
@@ -1068,11 +1072,18 @@ def _start_parallel_runs(
                         pass
 
             if not run1_captured:
-                summary = ("Run 1's outputs could not be copied into the project, so run 2 did not start."
-                           if refused1 else "Run 1 gave errors instead of values, so run 2 did not start."
-                           if stopped_after_run1 else "Run 2 failed before determinism could be verified."
-                           if r1_aborted and r2_status == "failed"
-                           else "Run 1 failed before the second run could start.")
+                r2_ran = bool(state["r2_started"])
+                if refused1:
+                    summary = ("Run 1's outputs could not be copied into the project, so the runs were not compared."
+                               if r2_ran else "Run 1's outputs could not be copied into the project, so run 2 did not start.")
+                elif stopped_after_run1:
+                    summary = ("Run 1 gave errors instead of values, so the runs were not compared."
+                               if r2_ran else "Run 1 gave errors instead of values, so run 2 did not start.")
+                elif r1_aborted and r2_status == "failed":
+                    summary = "Run 2 failed before determinism could be verified."
+                else:
+                    summary = ("Run 1 failed before determinism could be verified."
+                               if r2_ran else "Run 1 failed before the second run could start.")
                 det = DeterminismCheck(runs=runs, status="failed", summary=summary)
             elif refused2:
                 det = DeterminismCheck(runs=runs, status="failed", run1_results_sha256=_sha(r1_bytes),
