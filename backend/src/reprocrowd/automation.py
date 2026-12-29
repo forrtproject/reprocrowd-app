@@ -949,9 +949,10 @@ class _Pass:
                     raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
                                  "Review the script before running.", place="script", missing=missing,
                                  targets_changed=targets_changed, plan_changed=plan_changed)
-                # Even a revision applied in this request may have been edited during dependency checks.
-                if self.state.revision_jobs and self.script_author() is None:
-                    raise _pause("script_modified", "The revised script was replaced by the template. Resume to implement it.", place="script")
+                # Verify authorship on every recreation run (initial, blinded correction, and informed revision):
+                # hand edits during dependency checks raise script_modified; reversion to bare template pauses here.
+                if self.script_author() is None:
+                    raise _pause("script_modified", "The analysis script was replaced by the template. Resume to implement it.", place="script")
                 return run.start(self.pkg, runs=2, revision_jobs=self.state.revision_jobs)
 
         return self.start_job("run", launch)

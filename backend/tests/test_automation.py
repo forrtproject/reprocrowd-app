@@ -1470,3 +1470,42 @@ def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypa
     assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
     post(client, url, action="resume", allow_execution=True)
     assert settle(client, url)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("tamper", ["hand_edit", "revert_template"])
+def test_recreation_run_rejects_script_modified_during_dependencies(client, tmp_path, monkeypatch, tamper):
+    url = new_package(client, tmp_path)
+    pkg_root = Path(client.get(url).json()["path"])
+    saved_template: list[str] = []
+    run_calls: list[object] = []
+
+    real_code = automation._Pass.code
+
+    def capture_template(self, tpl, *args, **kwargs):
+        if not saved_template:
+            saved_template.append((pkg_root / "Snakefile").read_text())
+        return real_code(self, tpl, *args, **kwargs)
+
+    def tamper_during_deps(self, scan):
+        assert self.state.revision_jobs == []
+        script_path = pkg_root / "Snakefile"
+        if tamper == "hand_edit":
+            script_path.write_text(script_path.read_text() + "\n# hand edit during deps\n")
+        else:
+            script_path.write_text(saved_template[0])
+
+    def forbid_run(*args, **kwargs):
+        run_calls.append(args)
+        raise AssertionError("run.start must not be called on modified or reverted scripts")
+
+    monkeypatch.setattr(automation._Pass, "code", capture_template)
+    monkeypatch.setattr(automation._Pass, "dependencies", tamper_during_deps)
+    monkeypatch.setattr(automation.run, "start", forbid_run)
+
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "paused", state
+    assert state["problem"]["code"] == "script_modified", state
+    assert state["problem"]["place"] == "script", state
+    assert run_calls == []
+
