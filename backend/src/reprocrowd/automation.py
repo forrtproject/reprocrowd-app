@@ -218,9 +218,9 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
             scripts.require_template(state.options.template)
     # The pass keeps these whatever changes meanwhile. The profiles it runs with are the reproduction's; those in the request change them.
     opts = state.options
-    opts.llm_profile, opts.llm_model = ai_settings.fix(pkg, "extraction", overrides.get("llm_profile"), overrides.get("llm_model"), breaking=breaking, remakes=False, required=False)
+    opts.llm_profile, opts.llm_model = ai_settings.fix(pkg, "extraction", overrides.get("llm_profile"), overrides.get("llm_model"), breaking=breaking, remakes=False, required=False).choice
     if state.mode != "extraction":
-        opts.agent_profile, opts.agent_model = ai_settings.fix(pkg, "coding", overrides.get("agent_profile"), overrides.get("agent_model"), breaking=breaking, remakes=False, required=False)
+        opts.agent_profile, opts.agent_model = ai_settings.fix(pkg, "coding", overrides.get("agent_profile"), overrides.get("agent_model"), breaking=breaking, remakes=False, required=False).choice
     resumes = req.action == "resume" and (
         previous.status == "interrupted" or bool(previous.problem and previous.problem.code == "execution_consent_required"))
     if state.mode != "extraction":

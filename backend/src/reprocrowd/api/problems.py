@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 # code → (HTTP status, title)
 CATALOG: dict[str, tuple[int, str]] = {
     # requests
+    "invalid_host": (400, "Invalid Host for the local service"),
+    "invalid_origin": (403, "Cross-site write refused"),
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
     "checks_busy": (409, "The paper’s checks are in use. Try again shortly."),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),

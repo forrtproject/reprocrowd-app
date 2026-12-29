@@ -7,7 +7,7 @@ response carries the package's ETag, and unsafe requests may send If-Match (412 
 
 import asyncio
 from contextlib import asynccontextmanager
-import hashlib
+from ipaddress import ip_address
 import logging
 import os
 import re
@@ -51,7 +51,7 @@ from ..schemas.descriptive import DescriptiveBudgets
 from ..schemas.document import Document
 from ..schemas.comparison import Comparison, CompareSettings
 from ..schemas.jobs import Job, JobEvent
-from ..schemas.manifest import ArchiveInfo, GithubPilot, PaperSharing, Resource, Submission, ZenodoDeposit
+from ..schemas.manifest import RESOURCE_NAME, ArchiveInfo, GithubPilot, PaperSharing, Resource, Submission, ZenodoDeposit
 from ..validation import ValidationReport, validate_package
 from . import models as M
 from .problems import CATALOG, STATUS_CODES, Problem, ProblemType, problem_types
@@ -110,7 +110,7 @@ def problem(request: Request, status: int, code: str, detail: str, extra: Any = 
         "title": CATALOG.get(code, (status, code))[1],
         "status": status,
         "detail": detail,
-        "instance": request.url.path,
+        "instance": request.scope["path"],
         "code": code,
         "request_id": getattr(request.state, "request_id", None),
     }
@@ -158,13 +158,6 @@ def errors(*codes: str) -> dict[int | str, dict[str, Any]]:
 PKG_PATH = re.compile(r"^/v1/packages/([^/:]+)")
 
 
-def etag(pkg: Package) -> str:
-    p = pkg.path(MANIFEST)
-    if versions.regular_stat(pkg.root.resolve(), p) is None:
-        raise OSError("manifest is not a regular file inside the package")
-    return '"' + hashlib.sha256(p.read_bytes()).hexdigest()[:20] + '"'
-
-
 # Successful package writes count by default. Jobs, reports, sync and automation
 # decide at their call sites, where the validated options and outcome are known.
 PACKAGE_ROUTE = "/v1/packages/{pkg}"
@@ -210,19 +203,56 @@ def _record_person(request: Request) -> None:
         package_provenance.record_person_change(pkg, "extraction", "rerun_by_person" if rerun else "changed_by_person")
 
 
+_LOCAL = r"(?:127\.0\.0\.1|localhost|\[::1\])"
+_LOCAL_HOST = re.compile(rf"(?:{_LOCAL}|testserver)(?::[0-9]+)?", re.I | re.ASCII)
+_LOCAL_ORIGIN = re.compile(rf"https?://{_LOCAL}(?::[0-9]+)?", re.I | re.ASCII)
+
+
+def _loopback(request: Request) -> bool:
+    # Uvicorn's local socket reflects --host even when it overrides server.host.
+    server = request.scope.get("server")
+    if server:
+        try:
+            return ip_address(server[0]).is_loopback
+        except ValueError:  # in-process transport, e.g. TestClient
+            pass
+    host = settings().host
+    try:
+        return ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return host.lower() == "localhost"
+
+
+def _reject_request(request: Request) -> JSONResponse | None:
+    hosts = request.headers.getlist("host")
+    if _loopback(request) and (len(hosts) != 1 or not _LOCAL_HOST.fullmatch(hosts[0])):
+        return problem(request, 400, "invalid_host", "The local service requires a loopback Host.")
+    if request.method not in SAFE:
+        origins = request.headers.getlist("origin")
+        if (any(site.lower() == "cross-site" for site in request.headers.getlist("sec-fetch-site"))
+                or len(origins) > 1 or any(not _LOCAL_ORIGIN.fullmatch(origin) for origin in origins)):
+            return problem(request, 403, "invalid_origin", "Cross-site writes to the service are forbidden.")
+    return None
+
+
 @app.middleware("http")
 async def _headers(request: Request, call_next):
     rid = request.headers.get("x-request-id") or uuid.uuid4().hex
     request.state.request_id = rid
-    response = await call_next(request)
+    try:
+        response = _reject_request(request) or await call_next(request)
+    finally:
+        # A background job may keep this handle beyond the lifetime of the request.
+        if pkg := getattr(request.state, "package", None):
+            pkg.if_match = None
     response.headers["X-Request-ID"] = rid
     response.headers["X-API-Version"] = str(API_VERSION)
     if request.method not in SAFE and 200 <= response.status_code < 300:
         await run_in_threadpool(_record_person, request)
-    m = PKG_PATH.match(request.url.path)
+    m = PKG_PATH.match(request.scope["path"])
     if m and response.status_code < 400:
         try:  # fails after the package itself was unregistered: no ETag then
-            response.headers["ETag"] = etag(Registry().get(m[1]))
+            response.headers["ETag"] = Registry().get(m[1]).etag()
         except (ApiError, OSError):
             pass
     return response
@@ -246,8 +276,9 @@ def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package 
     p = Registry().get(pkg)
     request.state.package = p  # fresh handle for this request, including its committed edits
     if request.method not in SAFE and (match := request.headers.get("if-match")):
-        if match.strip() != "*" and etag(p) not in [x.strip() for x in match.split(",")]:
-            raise ApiError(412, "precondition_failed", "the package changed since you read it (ETag mismatch)", {"etag": etag(p)})
+        if match.strip() != "*":
+            p.if_match = {x.strip() for x in match.split(",")}
+            p.check_precondition()  # fast failure; checked again under the package lock
     return p
 
 
@@ -255,18 +286,7 @@ def get_pkg(request: Request, p: Annotated[Package, Depends(get_any_pkg)]) -> Pa
     """The package, if this backend can work with the versions of its files (issue #245): an older version without a reader,
     or a newer one, is refused on every request; a read-only package (an older version with a reader) on every unsafe one."""
     versions.ensure_access(p.root, write=request.method not in SAFE)
-    if _builds_on_targets(request):
-        shared_extraction.use(p)
     return p
-
-
-def _builds_on_targets(request: Request) -> bool:
-    """Requests that make something from the targets: a check then takes the paper's extraction, or is refused if the one it took has
-    changed since. The jobs that need targets do the same in ``create_job``."""
-    path = getattr(request.scope.get("route"), "path", "").removeprefix(PACKAGE_ROUTE)
-    if request.method in SAFE or path.endswith((":preview", ":discover")):
-        return False
-    return path == "/targets:freeze" or re.split("[/:]", path.lstrip("/"), maxsplit=1)[0] in {"actions", "step-settings", "script", "original-code"}
 
 
 AnyPkg = Annotated[Package, Depends(get_any_pkg)]
@@ -840,7 +860,7 @@ def preview_reconcile(pkg: Pkg, body: M.ExtractionReconcile):
 
 @api.put("/packages/{pkg}/extractions/{name}", tags=["extractions"], response_model=Resource, summary="Create or replace an extraction",
          responses=EXTRACTION_ERRORS)
-def put_extraction(pkg: Pkg, name: str, body: Annotated[M.ExtractionCreate, Body()]):
+def put_extraction(pkg: Pkg, name: Annotated[str, Path(pattern=RESOURCE_NAME)], body: Annotated[M.ExtractionCreate, Body()]):
     return _make_extraction(pkg, body, name, replace=True)
 
 
@@ -941,6 +961,12 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
         """A check that hasn't built on its paper's extraction yet shows the targets there."""
         return curation.Curation(shared_extraction.targets_of(pkg) if kind == "targets" else pkg, kind)
 
+    def edit(pkg: Package) -> curation.Curation:
+        # Only a validated action write takes the paper's extraction.
+        if kind == "actions":
+            shared_extraction.use(pkg)
+        return curation.Curation(pkg, kind)
+
     run_errors = errors(*in_use, "verbatim_overlap", "paper_scan_failed", "not_found", "unknown_ids", "unknown_recipe", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     GeneratedRunModel = curation.GeneratedRun[curation.CURATIONS[kind].item]
@@ -965,7 +991,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
               description="Needs `refs` into an extraction, or `unreferenced: true` with a `note`.",
               responses=errors(*in_use, "schema_invalid", "target_contradiction", "invalid_reference"))
     def add_item(pkg: EditPkg, body: fields, response: Response):  # type: ignore[valid-type]
-        item = curation.Curation(pkg, kind).add(body.model_dump(exclude_unset=True))
+        item = edit(pkg).add(body.model_dump(exclude_unset=True))
         created(response, f"/v1/packages/{pkg.id}/{kind}/{item.id}")
         return item
 
@@ -984,11 +1010,12 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
                           "output has no usable JSON (`llm_output_invalid`). Accepted items with unverified copied wording stay editable and "
                           "are identified in `verbatim_findings`.", responses=run_errors)
     def create_run(pkg: EditPkg, body: M.RunCreate, response: Response, breaking: Breaking = False):
+        cur = edit(pkg)
         with ai_settings.use(pkg, "extraction", body.profile, body.model, breaking=breaking) as choice:
             body = _ai(body, choice)
-            run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
-                                                        instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
-                                                        recipe=body.recipe)
+            run = cur.generate(body.extraction, Scope(body.scope.sections, body.scope.items),
+                               instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+                               recipe=body.recipe)
             created(response, f"/v1/packages/{pkg.id}/{kind}/runs/{run.id}")
             return run
 
@@ -1009,12 +1036,12 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     @api.patch(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Enable or disable a whole run",
                responses=errors(*in_use, "not_found", "invalid_reference", "reason_without_disable"))
     def patch_run(pkg: EditPkg, run: str, body: M.RunPatch):
-        return curation.Curation(pkg, kind).patch_run(run, body.disabled, body.disabled_reason)
+        return edit(pkg).patch_run(run, body.disabled, body.disabled_reason)
 
     @api.delete(base + "/runs/{run}", tags=[kind], status_code=204, summary=f"Delete an LLM run and its {noun}s",
                 responses=errors(*in_use, "not_found", "in_use"))
     def delete_run(pkg: EditPkg, run: str):
-        curation.Curation(pkg, kind).delete_run(run)
+        edit(pkg).delete_run(run)
 
     @api.get(base + "/{item_id}", tags=[kind], response_model=view, summary=f"Get a {noun}", responses=errors("not_found"))
     def get_item(pkg: Pkg, item_id: str):
@@ -1028,18 +1055,18 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
                            "edit on top of it (restore with `DELETE …/edit`). `disabled` applies to LLM entries only.",
                responses=errors(*in_use, "not_found", "schema_invalid", "target_contradiction", "invalid_reference", "manual_item", "reason_without_disable"))
     def patch_item(pkg: EditPkg, item_id: str, body: patch_model):  # type: ignore[valid-type]
-        i, o = curation.Curation(pkg, kind).patch(item_id, body.model_dump(exclude_unset=True))
+        i, o = edit(pkg).patch(item_id, body.model_dump(exclude_unset=True))
         return {"item": i, "origin": o}
 
     @api.delete(base + "/{item_id}/edit", tags=[kind], response_model=curation.CURATIONS[kind].item,
                 summary="Restore an LLM entry (drop the user's edit, re-enable)", responses=errors(*in_use, "not_found", "manual_item", "invalid_reference"))
     def drop_edit(pkg: EditPkg, item_id: str):
-        return curation.Curation(pkg, kind).drop_overlay(item_id)
+        return edit(pkg).drop_overlay(item_id)
 
     @api.delete(base + "/{item_id}", tags=[kind], status_code=204, summary=f"Delete a manual {noun}",
                 responses=errors(*in_use, "not_found", "llm_entry", "in_use"))
     def delete_item(pkg: EditPkg, item_id: str):
-        curation.Curation(pkg, kind).delete(item_id)
+        edit(pkg).delete(item_id)
 
 
 curation_routes("targets", curation.TargetFields, M.TargetView, M.TargetPatch, M.BlindedTargetView)
@@ -1230,6 +1257,7 @@ def get_step_settings(pkg: Pkg):
           description="One call, with the paper's results and the expected values hidden from the model. Replaces the last search and keeps what a person decided.",
           responses=errors("verbatim_overlap", "paper_scan_failed", "no_steps", *AI_ERRORS, "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind), breaking: Breaking = False):
+    shared_extraction.use(pkg)
     with ai_settings.use(pkg, "extraction", body.llm_profile, body.llm_model, breaking=breaking, remakes=False) as choice:
         body = _ai(body, choice)
         return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
@@ -1238,6 +1266,7 @@ def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory
 @api.post("/packages/{pkg}/step-settings/items", tags=["actions"], response_model=step_settings.StepSettings, summary="Add a setting", status_code=201,
           responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
 def add_step_setting(pkg: Pkg, body: M.StepSettingAdd, response: Response):
+    shared_extraction.use(pkg)
     created(response, f"/v1/packages/{pkg.id}/step-settings")  # the new one is among them; there is no resource for a single setting
     return step_settings.add(pkg, body.model_dump(exclude_unset=True))
 
@@ -1245,6 +1274,7 @@ def add_step_setting(pkg: Pkg, body: M.StepSettingAdd, response: Response):
 @api.patch("/packages/{pkg}/step-settings/items/{id}", tags=["actions"], response_model=step_settings.StepSettings, summary="Correct, settle or remove a setting",
            responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
 def patch_step_setting(pkg: Pkg, id: str, body: M.StepSettingPatch):
+    shared_extraction.use(pkg)
     changes = body.model_dump(exclude_unset=True)
     return step_settings.edit(pkg, id, changes, removed=changes.pop("removed", None))
 
@@ -1253,6 +1283,7 @@ def patch_step_setting(pkg: Pkg, id: str, body: M.StepSettingPatch):
             summary="Forget what a person changed in a setting", description="The model's setting counts again; one that a person added is deleted.",
             responses=errors("not_found", "package_invalid"))
 def reset_step_setting(pkg: Pkg, id: str):
+    shared_extraction.use(pkg)
     return step_settings.reset(pkg, id)
 
 
@@ -1261,6 +1292,7 @@ def reset_step_setting(pkg: Pkg, id: str):
                       "package, confirmations of extraction mappings that were given for other targets are cleared.",
           responses=errors("verbatim_overlap", "paper_scan_failed", "job_running", "invalid_reference"))
 def freeze_targets(pkg: Pkg):
+    shared_extraction.use(pkg)
     return curation.freeze_targets(pkg)
 
 
@@ -1296,6 +1328,7 @@ def get_original_code(pkg: Pkg):
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": OriginalCodeSpec, "description": "created"}, **errors("track_mismatch", "invalid_reference", "staging_collision", "job_running")})
 def put_original_code(pkg: Pkg, body: OriginalCodeSpec, response: Response):
+    shared_extraction.use(pkg)
     first = original_code.load_spec(pkg) is None
     out = original_code.save_spec(pkg, body)
     if first:
@@ -1324,6 +1357,7 @@ def get_mappings(pkg: Pkg):
          summary="Set or remove one mapping against the reviewed configuration and frozen targets",
          responses=errors("track_mismatch", "not_found", "invalid_reference", "mapping_stale", "staging_collision", "job_running"))
 def put_mapping(pkg: Pkg, target: str, body: M.MappingUpdate):
+    shared_extraction.use(pkg)
     change = body.mapping.reviewer if isinstance(body.mapping, M.MappingConfirmation) else body.mapping
     return original_code.save_mapping(pkg, target, change, body.expected_spec_sha256, body.expected_target_set_sha256)
 
@@ -1333,6 +1367,7 @@ def put_mapping(pkg: Pkg, target: str, body: M.MappingUpdate):
                       "Until then, and after any change to either file, runs are refused. Updates `REPRODUCTION-NOTES.txt`.",
           responses=errors("track_mismatch", "not_found", "invalid_reference", "schema_invalid", "port_stale", "job_running"))
 def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
+    shared_extraction.use(pkg)
     return original_code.approve_port(pkg, entrypoint, **body.model_dump())
 
 
@@ -1346,6 +1381,7 @@ def approve_port(pkg: Pkg, entrypoint: str, body: M.PortApproval):
                       "longer the one reviewed (`expected_spec_sha256`).",
           responses=errors("track_mismatch", "not_found", "schema_invalid", "mapping_stale", "blocker_not_declarable", "job_running"))
 def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):
+    shared_extraction.use(pkg)
     return original_code.decide_suggested_blocker(pkg, index, expected_spec_sha256=body.expected_spec_sha256, accepted_by=body.accepted_by)
 
 
@@ -1355,6 +1391,7 @@ def accept_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerAcceptance):
                       "longer the one reviewed (`expected_spec_sha256`).",
           responses=errors("track_mismatch", "not_found", "mapping_stale", "job_running"))
 def dismiss_suggested_blocker(pkg: Pkg, index: int, body: M.BlockerDismissal):
+    shared_extraction.use(pkg)
     return original_code.decide_suggested_blocker(pkg, index, expected_spec_sha256=body.expected_spec_sha256, accepted_by=None)
 
 
@@ -1410,6 +1447,7 @@ def get_script(pkg: Pkg):
                      "protected: `on_modified` = refuse (409), keep (regenerate the rest) or overwrite.",
          responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("verbatim_overlap", "paper_scan_failed", "track_mismatch", "unknown_template", "nothing_to_script", "script_modified", "invalid_reference")})
 def put_script(pkg: Pkg, body: M.ScriptRequest, response: Response):
+    shared_extraction.use(pkg)
     out = scripts.write(pkg, body.template, body.on_modified)
     if out["created"]:
         created(response, f"/v1/packages/{pkg.id}/script")
@@ -1554,11 +1592,18 @@ def cancel_job(pkg: Pkg, job: str):
                      "job live and ends with an `end` event carrying the final job record (`Last-Event-ID` resumes).",
          responses={**JOB_ERRORS, 200: {"content": {"application/json": {}, "text/event-stream": {}}}})
 def job_events(pkg: Pkg, job: str, request: Request, after: Annotated[int, Query(ge=0)] = 0):
+    last = after
+    if (value := request.headers.get("last-event-id")) is not None:
+        try:
+            if not value.isascii() or not value.isdecimal():
+                raise ValueError
+            last = int(value)
+        except ValueError:
+            raise ApiError(422, "request_invalid", "Last-Event-ID must be a non-negative integer")
     j = jobs.load(pkg, job)
     path = pkg.path(j.stdout)
     if "text/event-stream" not in request.headers.get("accept", ""):
         return read_events(path, j.events_format, after, final=j.status != "running")
-    last = int(request.headers.get("last-event-id") or after)
     return StreamingResponse(_sse(jobs.Progress(pkg, job, after=last)), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -1566,7 +1611,7 @@ def job_events(pkg: Pkg, job: str, request: Request, after: Annotated[int, Query
 async def _sse(progress: jobs.Progress):
     idle = 0.0
     while True:
-        for e in progress.poll():
+        for e in await run_in_threadpool(progress.poll):
             yield f"id: {e.seq}\nevent: {e.kind}\ndata: {e.model_dump_json(exclude_none=True)}\n\n"
             idle = 0.0
         if progress.final:
@@ -1972,13 +2017,20 @@ def put_archive(pkg: Pkg, response: Response):
          responses=errors("archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     shared_extraction.require_current(pkg)  # outside pkg.locked(): reads the paper's extraction package
-    with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
-        path = report.require_archive_matches(pkg, _shared_checked=True)
-        f = path.open("rb")
+    with pkg.locked():
+        return _stream_archive(report.require_archive_matches(pkg, _shared_checked=True))
 
-    def chunks():
-        with f:
-            while data := f.read(1 << 20):
+
+def _stream_archive(path: FsPath) -> StreamingResponse:
+    checked = path.stat()  # still under the package lock
+
+    async def chunks():
+        with path.open("rb") as f:
+            # Never stream an unchecked replacement if a rebuild won the race to open.
+            opened = os.fstat(f.fileno())
+            if not os.path.samestat(checked, opened) or (checked.st_size, checked.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns):
+                raise OSError("archive changed before download")
+            while data := await run_in_threadpool(f.read, 1 << 20):
                 yield data
 
     return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
@@ -1999,15 +2051,7 @@ def put_extraction_archive(pkg: Pkg, include_plan: bool = Query(True, descriptio
          responses=errors("extraction_archive_missing"))
 def get_extraction_archive(pkg: Pkg):
     with pkg.locked():
-        path = extraction_archive.archive_path(pkg)
-        f = path.open("rb")
-
-    def chunks():
-        with f:
-            while data := f.read(1 << 20):
-                yield data
-
-    return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+        return _stream_archive(extraction_archive.archive_path(pkg))
 
 
 class ExtractionImportBody(M.Req):
@@ -2294,9 +2338,10 @@ def get_file(pkg: Pkg, path: str):
                       "elsewhere → code). Inputs, full texts and extractions are never refreshed: changes to them stay "
                       "visible as integrity errors. Jobs do this automatically when they finish.", responses=errors("job_running"))
 def sync_files(pkg: Pkg):
-    jobs.ensure_idle(pkg)
-    found = files.sync(pkg)
-    package_provenance.check_sync(pkg, found)
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        found = files.sync(pkg)
+        package_provenance.check_sync(pkg, found)
     return found
 
 

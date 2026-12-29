@@ -466,3 +466,14 @@ def test_shared_extraction_converges_with_renamed_fulltext_and_recovers_missing_
     recovered = shared_extraction.use(chk, update=True)
     assert recovered is not None
     assert extraction_stage.snapshot_ref(chk) is not None
+
+
+def test_invalid_script_does_not_take_shared_extraction(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    check = Registry().get(B)
+    before = check.manifest_bytes(), check.path("targets.json").read_bytes()
+    response = client.put(url(B) + "/script", json={})
+    assert response.status_code == 422 and response.json()["code"] == "request_invalid"
+    assert (check.manifest_bytes(), check.path("targets.json").read_bytes()) == before
+    assert shared(client, B)["use"] == "unused" and ws.package(B).snapshot_ref() is None
