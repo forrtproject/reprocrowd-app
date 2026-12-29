@@ -94,6 +94,26 @@ def test_create_makes_two_linked_tracks(client, tmp_path):
     assert client.get("/v1/papers", params={"path": str(tmp_path / "busy")}).status_code == 404
 
 
+def test_create_rolls_back_only_its_own_packages(client, tmp_path, monkeypatch):
+    root = tmp_path / "race"
+    create = Registry.create
+
+    def collide(registry, folder, identifier, **kwargs):
+        if folder.name == "recreation":  # another creator won after the existence check
+            create(registry, folder, identifier, pid="winner")
+            (folder / "keep.txt").write_text("winner")
+        return create(registry, folder, identifier, **kwargs)
+
+    monkeypatch.setattr(Registry, "create", collide)
+    with pytest.raises(ApiError) as error:
+        papers.create(root, None)
+    assert error.value.code == "package_exists"
+    assert not (root / "original_code").exists()
+    winner = Registry().get("winner")
+    assert winner.load().reprocrowd.track == "recreation"
+    assert winner.path("keep.txt").read_text() == "winner"
+
+
 # ---------- the other track ----------
 
 
