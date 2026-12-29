@@ -222,3 +222,24 @@ def test_profiles_are_read_again_without_a_restart(client, monkeypatch):  # noqa
         path.write_text(text)
         for k, v in old.items():
             setattr(cfg, k, v)
+
+
+def test_refused_run_keeps_change_just_after_fix(client, tmp_path, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    pkg = Registry().get(new_package(client, tmp_path).rsplit("/", 1)[1])
+    ai_settings.change(pkg, {"coding": (None, "A")})
+    fix = ai_settings.fix
+
+    def change_after_fix(*args, **kwargs):
+        result = fix(*args, **kwargs)
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(ai_settings.change, pkg, {"coding": (None, "C")}).result(timeout=5)
+        return result
+
+    monkeypatch.setattr(ai_settings, "fix", change_after_fix)
+    with pytest.raises(RuntimeError, match="refused"):
+        with ai_settings.use(pkg, "coding", model="B") as (_, model):
+            assert model == "B"
+            raise RuntimeError("refused")
+    assert ai_settings.view(pkg).tasks["coding"].choice.model == "C"

@@ -440,3 +440,14 @@ def test_a_change_that_is_meant_stays_so_after_the_question_to_run(monkeypatch):
     monkeypatch.setattr(cli, "_consent_asked", lambda state: next(answers))
     cli._auto_drive("p", {"action": "start"}, breaking=True)
     assert [a for a, _ in sent] == ["start", "resume"] and sent[0][1] == sent[1][1] == cli._meant(True)
+
+
+def test_invalid_script_does_not_take_shared_extraction(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    check = Registry().get(B)
+    before = check.manifest_bytes(), check.path("targets.json").read_bytes()
+    response = client.put(url(B) + "/script", json={})
+    assert response.status_code == 422 and response.json()["code"] == "request_invalid"
+    assert (check.manifest_bytes(), check.path("targets.json").read_bytes()) == before
+    assert shared(client, B)["use"] == "unused" and ws.package(B).snapshot_ref() is None

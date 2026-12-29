@@ -159,9 +159,11 @@ def _state(home: _Home) -> AiSettingsFile:
     return state
 
 
-def _save(home: _Home, state: AiSettingsFile) -> None:
+def _save(home: _Home, state: AiSettingsFile) -> bytes:
     home.file.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(home.file, dump_json(state))
+    data = dump_json(state)
+    atomic_write(home.file, data)
+    return data
 
 
 def _fill(state: AiSettingsFile) -> AiSettingsFile:
@@ -232,15 +234,22 @@ def _resolved(state: AiSettingsFile, task: Task, profile: str | None, model: str
     return _usable(task, current) if current else _choose(task, None, None)
 
 
+class _Fixed(NamedTuple):
+    choice: tuple[str | None, str | None]
+    before: bytes | None
+    written: bytes
+
+
 def fix(pkg: Package, task: Task | None = None, profile: str | None = None, model: str | None = None, *, breaking: bool = False,
-        remakes: bool = True, required: bool = True) -> tuple[str | None, str | None]:
+        remakes: bool = True, required: bool = True) -> _Fixed:
     """Fix the settings now that something runs, and give the profile and model for ``task`` (None: no model is called). ``profile`` and
     ``model`` change them. ``remakes``: the run makes this package's result of the task again, so that one isn't put out of date.
     ``required=False``: the run may turn out not to need the task, so a default that can't run gives (None, None) and is refused only once
-    it is needed."""
+    it is needed. Capture both sides of the write under the same lock for rollback."""
     home = _home(pkg)
     choice = None
     with package_lock(home.lock):
+        before = home.file.read_bytes() if home.file.is_file() else None
         state = _state(home)
         if task:
             try:
@@ -251,8 +260,8 @@ def fix(pkg: Package, task: Task | None = None, profile: str | None = None, mode
         if task and choice:
             _set(home, state, task, choice, breaking=breaking, remade=pkg if remakes else None)
         state.started_at = state.started_at or now()
-        _save(home, _fill(state))
-    return (choice.profile, choice.model) if choice else (None, None)
+        written = _save(home, _fill(state))
+    return _Fixed((choice.profile, choice.model) if choice else (None, None), before, written)
 
 
 def _runs(home: _Home) -> set[str]:
@@ -265,9 +274,8 @@ def use(pkg: Package, task: Task | None = None, profile: str | None = None, mode
         remakes: bool = True) -> Iterator[tuple[str | None, str | None]]:
     """``fix`` for the run that the block starts. If that is refused before anything ran, the settings are as they were."""
     home = _home(pkg)
-    before, runs = home.file.read_bytes() if home.file.is_file() else None, _runs(home)
-    choice = fix(pkg, task, profile, model, breaking=breaking, remakes=remakes)
-    fixed = home.file.read_bytes()
+    runs = _runs(home)
+    choice, before, fixed = fix(pkg, task, profile, model, breaking=breaking, remakes=remakes)
     try:
         yield choice
     except BaseException:

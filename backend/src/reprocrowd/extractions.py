@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from . import formats, llm
+from . import jobs
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .formats.builder import build_document
 from .fulltexts import get as get_fulltext
@@ -18,7 +19,7 @@ from . import history
 from .package import Package, dump_json, slug
 from .schemas import json_schema
 from .schemas.document import Document, DocumentDraft, DocumentSource, ref_kind
-from .schemas.manifest import ExtractionMeta, Resource
+from .schemas.manifest import RESOURCE_NAME, ExtractionMeta, Resource
 from .schemas.common import now
 
 
@@ -108,6 +109,7 @@ def refuse_replaced_extractions(pkg: Package) -> None:
 
 def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace: bool) -> Resource:
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         existing = m.get(name)
         if existing and not replace:
             raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
@@ -138,8 +140,16 @@ def reuse_parsed(cache: dict[tuple[str, str], Document]):
         _REUSE_PARSE.reset(token)
 
 
+def _check_name(name: str | None) -> None:
+    if name is not None and not re.fullmatch(RESOURCE_NAME, name):
+        raise invalid("request_invalid", f"invalid extraction resource name: {name!r}")
+
+
 def parse(pkg: Package, fulltext: str, name: str | None = None, replace: bool = False) -> Resource:
-    ft = get_fulltext(pkg, fulltext)
+    _check_name(name)
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        ft = get_fulltext(pkg, fulltext)
     fmt = formats.BY_NAME[ft.reprocrowd.flavor]
     if fmt.parse is None:
         raise invalid("not_parseable", f"{fmt.description} files can't be parsed into the document schema; use reconcile")
@@ -182,9 +192,11 @@ def reconcile_prompt(pkg: Package, sources: list[str], *, prompt: str | None, in
 
 def reconcile(pkg: Package, sources: list[str], *, prompt: str | None, instructions: str, profile: str | None,
               name: str | None = None, replace: bool = False, model: str | None = None) -> Resource:
+    _check_name(name)
     fts, text = reconcile_prompt(pkg, sources, prompt=prompt, instructions=instructions)
-    if name is not None:  # refuse before paying for the call; _store checks again under the lock of the write
-        with pkg.locked():
+    with pkg.locked():  # refuse before paying for the call; _store checks again under the lock of the write
+        jobs.ensure_idle(pkg)
+        if name is not None:
             existing = pkg.load().get(name)
             if existing and not replace:
                 raise conflict("extraction_exists", f"extraction {name} exists; replace it explicitly (PUT)")
@@ -270,6 +282,7 @@ class Passages:
 
 def delete(pkg: Package, name: str) -> None:
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         r = m.get(name)  # the manifest alone: a missing or broken file can still be removed
         if r is None or r.reprocrowd.kind != "extraction":
             raise not_found("extraction", name)

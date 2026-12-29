@@ -397,3 +397,85 @@ def test_direct_job_cancel_bounds_blocked_stdin_write(client, pkg, tmp_path):
     assert done.status == "cancelled", done
     assert elapsed < 10, f"cancelled job with blocked stdin took {elapsed:.2f}s"
     assert jobs.active(package) is None
+
+
+def test_local_job_blocks_package_mutations(client, pkg, monkeypatch):
+    from threading import Event
+    from reprocrowd.package import Registry
+
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    package = Registry().get(pkg)
+    before = package.manifest_bytes()
+    done = Event()
+
+    def worker(ctx):
+        done.wait(20)
+        return "succeeded", 0
+
+    job = jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=[], stdin="", timeout_s=30,
+                            events_format="text", profile=None, request={}, worker=worker, finish=lambda job: None)
+    ensure_idle = jobs.ensure_idle
+
+    def check_locked(p, **kwargs):
+        assert p._lock.held_by_current_thread()
+        ensure_idle(p, **kwargs)
+
+    monkeypatch.setattr(jobs, "ensure_idle", check_locked)
+    try:
+        for response in (
+            client.post(url + ":sync"),
+            client.post(url + "/inputs", files={"file": ("fresh.csv", b"a,b")}),
+            client.patch(url + "/inputs/in-data.csv", json={"note": "change"}),
+            client.delete(url + "/inputs/in-data.csv"),
+            client.post(url + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")}),
+            client.delete(url + "/fulltexts/ft-paper-tei"),
+            client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}),
+            client.delete(url + "/extractions/ex-paper-tei"),
+            client.put(url + "/metadata"),
+            client.patch(url + "/targets/T001", json={"description": "changed"}),
+            client.delete(url + "/actions/A001"),
+            client.post(url + "/targets:freeze"),
+        ):
+            problem(response, 409, "job_running")
+        assert package.manifest_bytes() == before
+        assert not (root / "inputs/fresh.csv").exists()
+    finally:
+        done.set()
+        jobs.wait(package, job.id)
+
+
+def test_sse_invalid_last_event_id(client, pkg):
+    for value in ("bad", "-1", "2.5", "1_0", "", "9" * 5000):
+        response = client.get(f"/v1/packages/{pkg}/jobs/job-example/events",
+                              headers={"Accept": "text/event-stream", "Last-Event-ID": value})
+        problem(response, 422, "request_invalid")
+
+
+def test_sse_polls_off_event_loop():
+    import asyncio
+    import threading
+    from reprocrowd.api.app import _sse
+
+    def poll():
+        assert threading.get_ident() != loop_thread
+        return []
+
+    loop_thread = threading.get_ident()
+    progress = SimpleNamespace(poll=poll, final=SimpleNamespace(model_dump_json=lambda **kw: "{}"))
+    assert asyncio.run(anext(_sse(progress))).startswith("event: end")
+
+
+def test_cli_follow_surfaces_http_error(monkeypatch, capsys):
+    import httpx
+    import respx
+    from reprocrowd import cli
+
+    monkeypatch.setitem(cli._state, "url", "http://localhost/v1")
+    error = {"status": 404, "code": "not_found", "detail": "unknown job"}
+    with respx.mock() as mock:
+        mock.get("http://localhost/v1/packages/p/jobs/j/events").respond(404, json=error)
+        with pytest.raises(cli.ProblemExit) as exc:
+            cli.follow("p", "j")
+    assert exc.value.problem == error
+    assert "404 not_found" in capsys.readouterr().err

@@ -211,3 +211,40 @@ def test_messages_about_an_extraction_do_not_call_it_full_ai(pkg):
         with pytest.raises(ApiError) as e:
             automation.submit(package, automation.AutomationRequest(action="start", mode=mode))
         assert e.value.code == "automation_paused" and str(e.value).startswith(f"{name} is interrupted")
+
+
+@pytest.mark.parametrize("alias", ["symlink", "separator"])
+def test_local_job_identity(client, pkg, tmp_path, alias):
+    package = Registry().get(pkg)
+    if alias == "symlink":
+        link = tmp_path / "alias"
+        try:
+            link.symlink_to(package.root, target_is_directory=True)
+        except OSError as e:
+            pytest.skip(f"directory symlinks unavailable: {e}")
+        other = Package(pkg, link)
+    else:
+        if os.name == "nt":
+            pytest.skip("Windows forbids colons in folder names")
+        root = package.root.rename(tmp_path / "study::copy")
+        package = other = Package(pkg, root)
+
+    done = threading.Event()
+
+    def worker(ctx):
+        done.wait(10)
+        return "succeeded", 0
+
+    job = jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=[], stdin="", timeout_s=30,
+                            events_format="text", profile=None, request={}, worker=worker, finish=lambda job: None)
+    try:
+        assert jobs.load(other, job.id).status == "running"
+        assert jobs.active(other).id == job.id
+        with pytest.raises(ApiError) as e:
+            jobs.ensure_idle(other)
+        assert e.value.code == "job_running"
+        jobs.cancel(other, job.id)
+    finally:
+        done.set()
+        result = jobs.wait(package, job.id)
+    assert result.status == "cancelled"

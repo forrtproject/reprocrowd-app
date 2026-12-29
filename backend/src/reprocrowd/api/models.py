@@ -18,7 +18,7 @@ from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation, InterpretationAudience
-from ..schemas.manifest import DocumentRole
+from ..schemas.manifest import RESOURCE_NAME, DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.step_settings import Aspect, StatedIn
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
@@ -246,7 +246,7 @@ class CandidateList(BaseModel):
 class ExtractionParse(Req):
     method: Literal["parse"]
     fulltext: str = Field(description="full-text resource (tei, jats or docling)")
-    name: str | None = Field(default=None, description="ignored by PUT (the name is in the path)")
+    name: str | None = Field(default=None, pattern=RESOURCE_NAME, description="ignored by PUT (the name is in the path)")
 
 
 class ExtractionReconcile(Req):
@@ -256,7 +256,7 @@ class ExtractionReconcile(Req):
     instructions: str = Field(default="", description="extra instructions added to the prompt")
     profile: str | None = Field(default=None, description="LLM profile name; default from the service config")
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
-    name: str | None = None
+    name: str | None = Field(default=None, pattern=RESOURCE_NAME)
 
 
 ExtractionCreate = Annotated[Union[ExtractionParse, ExtractionReconcile], Field(discriminator="method")]
