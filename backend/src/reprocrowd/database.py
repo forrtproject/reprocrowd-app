@@ -259,6 +259,8 @@ def refresh(pkg: Package, sub_id: str) -> Submission:
             raise ApiError(502, "database_error", f"the package database returned HTTP {r.status_code}")
         with pkg.edit() as m:
             s = next(s for s in m.reprocrowd.submissions if s.id == sub_id)
+            if s.status != "pending":
+                return s
             s.status, s.checked_at = new, now()
             if package:
                 s.package_url = package.get("url")
