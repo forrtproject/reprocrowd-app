@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import pytest
 
-from reprocrowd import curation, llm, passages, recipes
+from reprocrowd import config, curation, llm, passages, recipes
 from reprocrowd.errors import ApiError
 from reprocrowd.extractions import Scope, listing_with_ids
 from reprocrowd.recipes import extract as extract_module
@@ -13,7 +14,7 @@ from reprocrowd.schemas.common import now
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
 from test_fast_targets import _make_call
-from test_library import _no_user_file, ready, settings, ws  # noqa: F401
+from test_library import _no_user_file, ready, ws  # noqa: F401
 
 PAD = "Plain words without any figures in them. " * 60
 
@@ -90,7 +91,8 @@ def pkg(ws, tmp_path):
     with handle._pkg.edit() as m:
         handle._pkg.write_json(m, "ex-paper", "extractions/ex-paper.json", paper(PAD * 2), schema="document",
                                meta=ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]))
-    return handle._pkg
+    with config.using(ws.settings):
+        yield handle._pkg
 
 
 class Model:
@@ -110,7 +112,8 @@ class Model:
         else:
             shown = [s for s in ("sec1.p1.s1", "sec6.p1.s1") if f"[{s}]" in prompt]
             out = json.dumps({"targets": [{"type": "number", "description": f"from {s}", "expected": "14.3", "refs": [s]} for s in shown]})
-        return _make_call(pkg.root, task, prompt, out, profile_name=profile_name, recipe=recipe, model=model)
+        name, profile = llm.profile(profile_name)
+        return _make_call(pkg.root, task, prompt, out, profile_name=name, recipe=recipe, model=model or profile.model)
 
     def asked(self, kind):
         return [p for name, p in self.prompts if name.startswith(kind)]
@@ -147,6 +150,20 @@ def test_the_selection_is_recorded_reused_and_followed_up(pkg, monkeypatch):
     assert "- from sec6.p1.s1: 14.3" in more.call.prompt
 
 
+def test_a_selection_made_with_other_ai_settings_is_not_reused(pkg, monkeypatch):
+    profiles = config.settings().llm_profiles
+    first = profiles["fake"]
+    monkeypatch.setitem(profiles, "same", first)
+    monkeypatch.setitem(profiles, "other", first.model_copy(update={"model": "other-1"}))
+    model = Model(answer(["sec2"]), [])
+    monkeypatch.setattr(llm, "run", model)
+    calls = [passages.select(pkg, "ex-paper", profile=name).selected["targets"].call for name in (None, "same", "other", "other", None)]
+    assert calls[0] == calls[1] != calls[2] == calls[3] != calls[4] and len(model.asked("passages/")) == 3
+    # One that came with an extraction made in another package has no call here, and stays.
+    shutil.rmtree(pkg.root / "llm-calls")
+    assert passages.select(pkg, "ex-paper", profile="other").selected["targets"].call == calls[4]
+
+
 @pytest.mark.parametrize("recipe", [recipes.DEFAULTS["targets"], "targets/windy-russet-thicket", "targets/inland-slate-thistle"])
 def test_every_target_recipe_reads_a_selection(pkg, monkeypatch, recipe):
     """Single-call and chunked, flat and grouped: a finding of the follow-up keeps its values, though its key is one the first answers use too."""
@@ -161,7 +178,8 @@ def test_every_target_recipe_reads_a_selection(pkg, monkeypatch, recipe):
             nested = [{"key": f"B{k}", "kind": "descriptive", "description": f"from {s}", "refs": [s], "numbers": [{"role": "point", "expected": "14.3"}]}
                       for k, s in enumerate(shown, 1)]
             out = json.dumps({"bundles": nested, "tables": None, "figures": None} if grouped else {"targets": flat})
-        return _make_call(pkg.root, task, prompt, out, profile_name=profile_name, recipe=recipe, model=model)
+        name, profile = llm.profile(profile_name)
+        return _make_call(pkg.root, task, prompt, out, profile_name=name, recipe=recipe, model=model or profile.model)
 
     monkeypatch.setattr(llm, "run", run)
     cur = curation.Curation(pkg, "targets")

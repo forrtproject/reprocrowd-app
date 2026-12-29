@@ -338,6 +338,13 @@ def outdated(pkg: Package, tasks: tuple[Task, ...] = ("coding", "extraction")) -
     return None
 
 
+def made_with(pkg: Package, call: str, profile: str | None, model: str | None) -> bool:
+    """Whether what this extraction call gave counts for a run with this profile and model, which would otherwise ask again. A call that
+    isn't recorded here came with an extraction taken from another package, and is that one's matter."""
+    was = _recorded(_json(pkg, f"llm-calls/{call}/call.json"))
+    return was is None or _alike("extraction", was, _choose("extraction", profile, model))
+
+
 def superseded(pkg: Package, kind: Literal["targets", "actions", "coding"], profile: str | None, model: str | None) -> list[str]:
     """The extraction runs, or the agent's job, that are out of date and that a run with this profile and model replaces. None if that is
     not what the reproduction is set to: a pass goes on with the settings it started with."""
