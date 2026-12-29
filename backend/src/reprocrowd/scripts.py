@@ -146,8 +146,8 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
     if pkg.load().reprocrowd.track == "original_code":
         raise conflict("track_mismatch", "an original-code package runs the authors' own code; master scripts are for recreation packages")
     tpl = require_template(template_id)
-    jobs.ensure_idle(pkg)
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         targets = [t for t, _ in Curation(pkg, "targets").effective()]
         if not targets or not Curation(pkg, "actions").effective():
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")

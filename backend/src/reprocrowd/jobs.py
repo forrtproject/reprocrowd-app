@@ -54,7 +54,13 @@ KILL_GRACE_S = 5
 
 
 def _key(pkg: Package, jid: str) -> str:
-    return f"{pkg.root}::{jid}"
+    return f"{os.path.realpath(pkg.root)}::{jid}"
+
+
+def _local_job(pkg: Package) -> str | None:
+    """Under _guard. A sibling's name can start with this package's name followed by ::."""
+    prefix = _key(pkg, "")
+    return next((k.rsplit("::", 1)[1] for k in _procs if k.startswith(prefix) and "::" not in k[len(prefix):]), None)
 
 
 def new_id(pkg: Package) -> str:
@@ -230,9 +236,9 @@ def records(pkg: Package, jid: str) -> list[Path]:
 def active(pkg: Package) -> Job | None:
     """The job running in the package, in this process or another."""
     with _guard:
-        keys = [k for k in _procs if k.startswith(f"{pkg.root}::")]
-    if keys:
-        return load(pkg, keys[0].split("::", 1)[1])
+        jid = _local_job(pkg)
+    if jid:
+        return load(pkg, jid)
     if not _elsewhere(pkg):
         return None
     d = pkg.path("jobs")  # another process holds the slot: its job is the record still running (None while it writes it)
@@ -247,8 +253,10 @@ def running() -> list[tuple[Path, str]]:
     return [(Path(root), jid) for root, jid in (k.rsplit("::", 1) for k in keys)]
 
 
-def ensure_idle(pkg: Package) -> None:
+def ensure_idle(pkg: Package, *, allow_codegen: bool = False) -> None:
     if job := active(pkg):
+        if allow_codegen and job.type == "codegen":
+            return
         raise conflict("job_running", f"{job.id} ({job.type}) is running in this package; wait for it or cancel it", {"job": job.id})
     if _elsewhere(pkg):  # another process has taken the slot and not yet written the job's record
         raise conflict("job_running", "a job is starting in this package in another process; wait for it", {"job": None})
@@ -291,15 +299,16 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
     (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
     job = Job(id=jid, type=type, status="running", profile=profile, argv=argv, request=request, created_at=datetime.now(timezone.utc),  # full precision: orders jobs
               stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
+    key = _key(pkg, jid)
     failure: Exception | None = None
     orphan: subprocess.Popen | None = None
     # cleanup (a staged copy can take seconds to remove on Windows) happens after the locks are released
     with locks.package_lock(pkg.root), _guard:
-        if any(k.startswith(f"{pkg.root}::") for k in _procs):
+        if _local_job(pkg):
             failure = conflict("job_running", "another job is running in this package")
         else:
             try:
-                _claim(pkg, _key(pkg, jid))
+                _claim(pkg, key)
             except ApiError as e:
                 failure = e
         if failure is None:
@@ -311,7 +320,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                     out.close()
                     raise
             except Exception as e:
-                _unclaim(_key(pkg, jid))
+                _unclaim(key)
                 failure = e
         if failure is None:
             try:
@@ -324,16 +333,16 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 try:
                     save(pkg, job)
                 finally:
-                    _unclaim(_key(pkg, jid))
+                    _unclaim(key)
                 failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
             else:
-                _procs[_key(pkg, jid)] = proc
-                _active_procs[_key(pkg, jid)] = {proc}
+                _procs[key] = proc
+                _active_procs[key] = {proc}
                 try:
                     save(pkg, job)
                 except Exception as e:  # no watcher will end it: stop it below, outside the guard (_kill takes it)
-                    _procs.pop(_key(pkg, jid), None)
-                    _active_procs.pop(_key(pkg, jid), None)
+                    _procs.pop(key, None)
+                    _active_procs.pop(key, None)
                     out.close(), err.close()
                     orphan, failure = proc, e
     if failure is not None:
@@ -342,7 +351,7 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 _kill(orphan)
             finally:
                 with _guard:
-                    _unclaim(_key(pkg, jid))  # once it has ended: until then the package isn't free for another process
+                    _unclaim(key)  # once it has ended: until then the package isn't free for another process
         if cleanup is not None:
             cleanup()
         raise failure
@@ -351,10 +360,10 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             on_started()
         except BaseException as e:
             with _guard:
-                _procs.pop(_key(pkg, jid), None)
-                _active_procs.pop(_key(pkg, jid), None)
-                _cancelled.discard(_key(pkg, jid))
-                _interrupted.discard(_key(pkg, jid))
+                _procs.pop(key, None)
+                _active_procs.pop(key, None)
+                _cancelled.discard(key)
+                _interrupted.discard(key)
             out.close(), err.close()
             if proc.stdin is not None:
                 try:
@@ -370,12 +379,12 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 except Exception:
                     log.exception("job %s: could not record start failure", jid)
                 with _guard:
-                    _unclaim(_key(pkg, jid))
+                    _unclaim(key)
             if cleanup is not None:
                 cleanup()
             raise
     _close_orphans(pkg, jid)
-    threading.Thread(target=_job_context(pkg, job).run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
+    threading.Thread(target=_job_context(pkg, job).run, args=(_watch, pkg, key, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
     return job
@@ -388,11 +397,10 @@ def _job_context(pkg: Package, job: Job):
         return copy_context()
 
 
-def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
+def _watch(pkg: Package, key: str, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
            resolved_argv: list[str] | None = None, proc_env: dict[str, str] | None = None,
            merge_stderr: bool = False, runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
            cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> None:
-    key = _key(pkg, job.id)
     t0 = time.monotonic()
     deadline = t0 + timeout_s
     try:
@@ -687,7 +695,7 @@ def start_custom(
     key = _key(pkg, jid)
     failure: BaseException | None = None
     with locks.package_lock(pkg.root), _guard:
-        if any(k.startswith(f"{pkg.root}::") for k in _procs):
+        if _local_job(pkg):
             failure = conflict("job_running", "another job is running in this package")
         else:
             try:

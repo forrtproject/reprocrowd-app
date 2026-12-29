@@ -101,3 +101,21 @@ print("free" if Package("-", Path(sys.argv[1]))._lock.acquire(blocking=False) el
 def _holder_waits(root: Path) -> bool:
     out = subprocess.run([sys.executable, "-c", HOLD_NB, str(root)], capture_output=True, text=True, timeout=30, env=os.environ.copy())
     return out.stdout.strip() == "held"
+
+
+def test_slot_stays_exclusive_without_os_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(locks, "_acquire", lambda path, blocking: None)
+    slot = tmp_path / "job.lock"
+    first = locks.hold(slot)
+    assert first is not None
+    attempts = []
+    try:
+        thread = threading.Thread(target=lambda: attempts.append(locks.hold(slot)))
+        thread.start()
+        thread.join(5)
+        assert attempts == [None]
+    finally:
+        first.release()
+    again = locks.hold(slot)
+    assert again is not None
+    again.release()

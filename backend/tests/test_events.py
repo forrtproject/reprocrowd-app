@@ -160,3 +160,77 @@ def test_read_events_invalidates_on_same_size_overwrite_preserving_tail(tmp_path
     ev2 = events.read_events(log, "text", after=0, final=False)
     assert [(e.seq, e.text) for e in ev2] == [(1, "HEAD_NEW_2"), (2, shared_tail.strip())]
 
+
+
+def test_malformed_nested_stdout_fields_do_not_hide_later_events(tmp_path):
+    import json
+    from reprocrowd.events import EventReader
+
+    log = tmp_path / "stdout"
+    for fmt, records in {
+        "claude-stream-json": [
+            {"type": "user", "message": 1},
+            {"type": "assistant", "message": {"content": 7}},
+            {"type": "assistant", "message": {"content": [None, {"type": "text", "text": []},
+                                                          {"type": "tool_use", "name": {}, "input": 1}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "text", "text": 1}]}]}},
+        ],
+        "opencode-json": [
+            {"type": "text", "part": "bad"}, {"type": "text", "part": {"text": True}},
+            {"type": "tool_use", "part": {"tool": 4, "state": ["bad"]}},
+            {"type": "tool_use", "part": {"state": {"input": "bad"}}},
+        ],
+        "codex-json": [
+            {"type": "item.completed", "item": "bad"}, {"type": "item.completed", "item": {"type": "file_change", "changes": 1}},
+            {"type": "turn.completed", "usage": "bad"}, {"type": "turn.failed", "error": ["bad"]},
+        ],
+    }.items():
+        log.write_text("".join(json.dumps(r) + "\n" for r in records) + "last line\n")
+        assert EventReader(log, fmt).poll()[-1].text == "last line"
+
+
+def test_reader_retries_entire_batch_after_parse_error(tmp_path, monkeypatch):
+    import pytest
+    from reprocrowd import events
+
+    monkeypatch.setattr(events, "_CHUNK_BYTES", 3)
+    path = tmp_path / "log"
+    path.write_bytes(b"one\ntw")
+    reader = events.EventReader(path, "text")
+    assert [e.text for e in reader.poll()] == ["one"]
+    with path.open("ab") as f:
+        f.write("o\nthree\nfour 😀".encode())
+
+    def fail(line):
+        if line == "three":
+            raise ValueError("broken parser")
+        return events.parse_text(line)
+
+    reader.parse = fail
+    with pytest.raises(ValueError, match="broken parser"):
+        reader.poll(final=True)
+    assert (reader.pos, reader.seq, reader.partial) == (6, 1, b"tw")
+    reader.parse = events.parse_text
+    assert [(e.seq, e.text) for e in reader.poll(final=True)] == [(2, "two"), (3, "three"), (4, "four 😀")]
+
+
+def test_cache_limits_preserve_replay_and_resume(tmp_path, monkeypatch):
+    from reprocrowd import events
+
+    monkeypatch.setattr(events, "_MAX_CACHE_EVENTS", 2)
+    monkeypatch.setattr(events, "_MAX_CACHE_BYTES", 16)
+    path = tmp_path / "log"
+    path.write_bytes(b"one\ntwo\nthree\nfour\n")
+    all_events = events.read_events(path, "text")
+    entry = events._READER_CACHE[str(path.resolve()), "text"]
+    assert len(all_events) == 4 and len(entry.events) == 2
+    assert events.read_events(path, "text", after=2) == all_events[2:]
+    assert events.read_events(path, "text") == all_events
+    with path.open("ab") as f:
+        f.write(b"x" * 100 + b"\nfive\n")
+    assert [e.seq for e in events.read_events(path, "text", after=4)] == [5, 6]
+    assert [e.text for e in entry.events] == ["five"]
+    assert events.read_events(path, "text", after=1)[0].text == "two"
+    path.write_bytes(b"x" * 200)
+    assert not events.read_events(path, "text", final=False)
+    assert entry.reader is None

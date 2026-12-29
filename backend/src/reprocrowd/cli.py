@@ -775,7 +775,7 @@ def follow(pkg: str, jid: str, after: int = 0) -> dict:
         headers["Authorization"] = f"Bearer {_state['token']}"
     final: dict = {}
     with httpx.stream("GET", f"{_state['url']}/packages/{pkg}/jobs/{jid}/events", headers=headers, timeout=None) as r:
-        _check_api(r)
+        _check_response(r)
         event = None
         for line in r.iter_lines():
             if line.startswith("event: "):

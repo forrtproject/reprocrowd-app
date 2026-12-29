@@ -12,6 +12,7 @@ from typing import Any, BinaryIO
 
 from . import formats, metadata, openalex
 from .config import settings
+from . import jobs
 from .errors import ApiError, conflict, invalid, not_found
 from .package import Package, sha256_file, slug
 from .schemas.common import now
@@ -59,6 +60,7 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
             if cache is not None:
                 cache[digest] = (fmt, report)
         with pkg.edit() as m:
+            jobs.ensure_idle(pkg)
             if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None \
                     and src.reprocrowd.kind == "fulltext":
                 role = src.reprocrowd.document_role
@@ -78,8 +80,10 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
 
 
 def _incoming(pkg: Package) -> Path:
-    d = pkg.path("fulltext")
-    d.mkdir(exist_ok=True)
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        d = pkg.path("fulltext")
+        d.mkdir(exist_ok=True)
     return d / f".incoming-{secrets.token_hex(6)}"
 
 
@@ -165,6 +169,7 @@ def set_role(pkg: Package, name: str, role: DocumentRole | None) -> Resource:
     """Say what a full text is (article, supplement, ...), or clear it with None. Its conversions are the same document,
     so those that had its role follow; a conversion given a role of its own keeps it."""
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         r = m.get(name)
         if r is None or r.reprocrowd.kind != "fulltext":
             raise not_found("full text", name)
@@ -185,6 +190,7 @@ def get(pkg: Package, name: str) -> Resource:
 
 def delete(pkg: Package, name: str) -> None:
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         get(pkg, name)
         users = [r.name for r in m.by_kind("extraction") if name in r.reprocrowd.fulltexts]
         if users:

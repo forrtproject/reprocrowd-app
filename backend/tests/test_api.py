@@ -668,3 +668,108 @@ def test_delete_run(client, pkg, tmp_path):
     run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
     assert run["id"] == "run2" and [e["base"]["id"] for e in run["entries"]] == ["T007", "T008", "T009"]
     assert client.post(A, json={"kind": "analysis", "summary": "x", "refs": [ref]}).json()["id"] == "A02"
+
+
+def test_if_match_concurrent_patch(client, pkg, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from reprocrowd import inputs
+
+    url = f"/v1/packages/{pkg}/inputs"
+    tag = client.post(url, files={"file": ("sample.csv", b"a,b")}).headers["etag"]
+    url += "/in-sample.csv"
+    ready = Barrier(2)
+    patch = inputs.patch
+
+    def race(*args, **kwargs):
+        ready.wait(timeout=10)  # both requests passed the initial dependency check
+        return patch(*args, **kwargs)
+
+    monkeypatch.setattr(inputs, "patch", race)
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda note: client.patch(url, json={"note": note}, headers={"If-Match": tag}), ["one", "two"]))
+    winner, loser = sorted(responses, key=lambda r: r.status_code)
+    assert winner.status_code == 200
+    assert problem(loser, 412, "precondition_failed")["etag"] == winner.headers["etag"]
+    assert client.get(url).json() == winner.json()
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_local_api_refuses_cross_site_writes(client, pkg, multipart):
+    url = f"/v1/packages/{pkg}/inputs"
+    body = {"files": {"file": ("sample.csv", b"a,b")}} if multipart else {"json": {"path": str(FIXTURES / "data.csv")}}
+    problem(client.post(url, headers={"Host": "evil.example:8770"}, **body), 400, "invalid_host")
+    problem(client.get(url, headers={"Host": "evil.example"}), 400, "invalid_host")
+    for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": "http://localhost.evil.example"},
+                    {"Origin": "http://localhost@evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        problem(client.post(url, headers=headers, **body), 403, "invalid_origin")
+    assert client.get(url).json() == []
+
+
+@pytest.mark.parametrize("host, origin", [("testserver", None), ("localhost:8770", "https://localhost"),
+                                          ("127.0.0.1", "http://127.0.0.1:8080"), ("[::1]:8000", "https://[::1]:8000")])
+def test_local_api_allows_local_clients(client, pkg, host, origin):
+    headers = {"Host": host}
+    if origin:
+        headers["Origin"] = origin
+    r = client.post(f"/v1/packages/{pkg}/inputs", headers=headers, files={"file": ("sample.csv", b"a,b")})
+    assert r.status_code == 201, r.text
+
+
+def test_custom_bind_host(client, monkeypatch):
+    from reprocrowd.config import settings
+
+    monkeypatch.setattr(settings(), "host", "0.0.0.0")
+    assert client.get("/v1/health", headers={"Host": "lab.example:8770"}).status_code == 200
+
+
+def test_extraction_names_checked_before_parse_or_call(client, pkg, monkeypatch):
+    from reprocrowd import extractions
+    from reprocrowd.errors import ApiError
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    url = f"/v1/packages/{pkg}/extractions"
+    before = package.manifest_bytes()
+    monkeypatch.setattr(extractions.llm, "run", lambda *a, **kw: pytest.fail("unexpected model call"))
+    for body in ({"method": "parse", "fulltext": "missing"}, {"method": "reconcile", "sources": ["missing"]}):
+        problem(client.post(url, json={**body, "name": "../bad"}), 422, "request_invalid")
+        problem(client.put(url + "/Bad", json=body), 422, "request_invalid")
+    with pytest.raises(ApiError) as err:
+        extractions.reconcile(package, ["missing"], prompt=None, instructions="", profile=None, name="../bad")
+    assert err.value.status == 422
+    assert package.manifest_bytes() == before and not package.load().by_kind("extraction")
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_archive_download_opens_lazily_and_closes_on_early_stop(tmp_path, monkeypatch, standalone):
+    import asyncio
+    from reprocrowd import extraction_archive, report, shared_extraction
+    from reprocrowd.api.app import get_archive, get_extraction_archive
+    from reprocrowd.package import Package
+
+    path = tmp_path / "test.zip"
+    path.write_bytes(b"archive")
+    monkeypatch.setattr(shared_extraction, "require_current", lambda pkg: None)
+    monkeypatch.setattr(report, "require_archive_matches", lambda pkg, **kw: path)
+    monkeypatch.setattr(extraction_archive, "archive_path", lambda pkg: path)
+    opened = []
+    real_open = Path.open
+
+    def track(self, *args, **kwargs):
+        f = real_open(self, *args, **kwargs)
+        if self == path:
+            opened.append(f)
+        return f
+
+    monkeypatch.setattr(Path, "open", track)
+    download = get_extraction_archive if standalone else get_archive
+    response = download(Package("pkg", tmp_path))
+    assert not opened
+
+    async def stop():
+        assert await anext(response.body_iterator) == b"archive"
+        await response.body_iterator.aclose()
+
+    asyncio.run(stop())
+    assert len(opened) == 1 and opened[0].closed
