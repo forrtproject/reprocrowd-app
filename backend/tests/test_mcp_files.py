@@ -81,6 +81,19 @@ def test_pdf_reader_refuses_oversized_inputs(tmp_path):
     with pytest.raises(Refused, match="32 MiB"):
         read(pdf, 1, 1)
 
+
+def test_patch_script_prefers_literal_newlines(tmp_path):
+    from reprocrowd.mcp_files import patch_script
+
+    script = tmp_path / "Snakefile"
+    script.write_bytes(b"a = 1\r\na = 1\n")
+    patch_script(tmp_path, "Snakefile", "Snakefile", "a = 1\n", "a = 2\n")
+    assert script.read_bytes() == b"a = 1\r\na = 2\n"
+    # With no literal match, the remaining CRLF line can still be patched from an LF snippet.
+    patch_script(tmp_path, "Snakefile", "Snakefile", "a = 1\n", "a = 3\n")
+    assert script.read_bytes() == b"a = 3\r\na = 2\n"
+
+
 def test_patch_script_edits_in_place_and_enforces_scope(tmp_path):
     tools = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "Snakefile")["result"]["tools"]
     assert {"write_script", "patch_script"} <= {t["name"] for t in tools}
