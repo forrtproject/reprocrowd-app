@@ -235,18 +235,24 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
     return initial
 
 
-def cancel(pkg: Package) -> AutomationState | None:
+def cancel(pkg: Package, *, expected_started_at: datetime | None = None) -> AutomationState | None:
     """Ask a live pass to stop. A pass that has just finished keeps its record."""
     # The extraction checks this event under the same lock before saving curation.
     with pkg.locked(), _lock:
         p = _passes.get(_key(pkg))
         if p is not None:
+            if expected_started_at is not None and not _same_instant(p.state.started_at, expected_started_at):
+                return p.state.model_copy(deep=True)
             p.cancelled.set()
             state = p.state
             state.cancel_requested = True
             _save(pkg, state)
             return state.model_copy(deep=True)
     if _elsewhere(pkg):
+        if expected_started_at is not None:
+            current = _load(pkg)
+            if current is not None and not _same_instant(current.started_at, expected_started_at):
+                return current
         raise conflict("automation_elsewhere", f"{_pass_name(_load(pkg))} is in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 

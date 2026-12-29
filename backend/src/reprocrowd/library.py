@@ -301,13 +301,14 @@ class Workspace:
 
         stop = threading.Event()
 
-        def wait_package(pkg: PackageHandle) -> AutomationState | None:
+        def wait_package(pkg: PackageHandle, *, owned: bool, expected_started_at: datetime | None) -> AutomationState | None:
             while (state := pkg.automation()) is not None and state.status == "running":
                 if stop.is_set():
-                    try:
-                        pkg.cancel_automation()
-                    except ApiError:
-                        pass
+                    if owned and expected_started_at is not None and state.started_at == expected_started_at:
+                        try:
+                            pkg.cancel_automation(expected_started_at=expected_started_at)
+                        except ApiError:
+                            pass
                     return pkg.automation()
                 stop.wait(0.1)
             return state
@@ -337,18 +338,24 @@ class Workspace:
                     detail = ("Another workflow occupies the extraction package." if extracting
                               else "An extraction workflow occupies this track package.")
                     return {"status": "error", "problem": {"code": "automation_paused", "detail": detail}}
+                owned = False
+                owned_started_at: datetime | None = None
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                    started = pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                    owned = True
+                    owned_started_at = started.started_at
                 elif (extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes
                         and paper.extraction.status != "stale"):
                     return {"status": "current", "snapshot": paper.extraction.latest_snapshot}
                 elif record and record.current:
                     return {"status": "current", "report": record.report}
                 else:
-                    pkg.automate(mode="extraction" if extracting else mode, allow_execution=allow_execution and not extracting, **options)
-                state = wait_package(pkg)
+                    started = pkg.automate(mode="extraction" if extracting else mode, allow_execution=allow_execution and not extracting, **options)
+                    owned = True
+                    owned_started_at = started.started_at
+                state = wait_package(pkg, owned=owned, expected_started_at=owned_started_at)
                 return state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
                 return {"status": "error", "problem": {"code": e.code, "detail": e.message}}
@@ -934,8 +941,8 @@ class PackageHandle:
         return state
 
     @_changes
-    def cancel_automation(self) -> AutomationState | None:
-        return automation.cancel(self._pkg)
+    def cancel_automation(self, *, expected_started_at: datetime | None = None) -> AutomationState | None:
+        return automation.cancel(self._pkg, expected_started_at=expected_started_at)
 
     @_changes
     def discard_automation(self) -> None:
