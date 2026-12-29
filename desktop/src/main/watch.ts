@@ -22,6 +22,7 @@ const MAX_PATHS = 200;
  */
 export async function watchFolder(root: string, report: (paths: string[] | null) => void, { quietMs = 400, longestMs = 2000 } = {}): Promise<(() => void) | false> {
   const watchers = new Map<string, fs.FSWatcher>(); // by path relative to the root ("" is the root)
+  const following = new Map<string, Promise<void>>();
   const paths = new Set<string>();
   let since = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -77,12 +78,21 @@ export async function watchFolder(root: string, report: (paths: string[] | null)
           if (dev !== now.dev || ino !== now.ino) failed();
         }, failed);
       }
-      if (!recursive && event === "rename" && !stopped && !skipped(at)) void follow(at).catch(failed);
+      if (!recursive && event === "rename" && !stopped && !skipped(at)) {
+        // Replacing a directory can deliver both events before the first lstat finishes.
+        const previous = following.get(at) ?? Promise.resolve();
+        const next = previous.then(() => follow(at)).catch(failed);
+        following.set(at, next);
+        void next.then(() => {
+          if (following.get(at) === next) following.delete(at);
+        });
+      }
     });
     w.on("error", failed);
     watchers.set(rel, w);
   };
   const follow = async (rel: string) => {
+    if (stopped) return;
     const info = await fs.promises.lstat(path.join(root, rel)).catch((e) => {
       if (e.code === "ENOENT" || e.code === "ENOTDIR") return null;
       throw e;

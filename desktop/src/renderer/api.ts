@@ -319,6 +319,7 @@ export const host = {
   /** Let this page work with a package: see forPackage. */
   openPackage: (id: string) => call<void>("openPackage", id),
   openLibrary: () => call<void>("openLibrary"),
+  openPilot: (url: string) => call<void>("openPilot", url),
   openUrl: (url: string) => call<void>("openUrl", url),
   // settings and backend
   getConfig: () => call<Config>("getConfig"),

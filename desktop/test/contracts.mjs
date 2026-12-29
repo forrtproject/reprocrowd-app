@@ -11,6 +11,103 @@ async function load(file) {
   const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text', '.gif': 'empty' }, format: 'esm', platform: 'node' });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
+async function loadMain(file, electron = {}) {
+  const { createRequire } = await import('node:module');
+  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron', 'electron-updater'] });
+  const module = { exports: {} };
+  const real = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
+  return module.exports;
+}
+{
+  const { changedCommands } = await loadMain('src/main/confirm.ts');
+  const restrictions = '[agent.profiles.test]\nno_exec_argv = ["deny"]\nno_exec_env = { MODE = "safe" }';
+  assert.deepEqual(changedCommands(restrictions, ''), [
+    'agent.profiles.test.no_exec_argv = (removed)', 'agent.profiles.test.no_exec_env = (removed)',
+  ]);
+  assert.deepEqual(changedCommands(restrictions, restrictions), []);
+  const off = '[run]\nenforce_sandbox = false';
+  assert.deepEqual(changedCommands('run.enforce_sandbox = true', off), ['run.enforce_sandbox = false']);
+  assert.deepEqual(changedCommands(off, ''), ['run.enforce_sandbox = (removed)']);
+}
+{
+  const { packagePath } = await loadMain('src/main/api.ts', { app: { on() {} } });
+  const check = sub => packagePath('/v1/packages/p', sub);
+  for (const name of ["Figure 1 (main).png", "A!B'C*~.png", "Δ 10%.png"]) {
+    assert.equal(check('/files/outputs/' + encodeURIComponent(name)), '/files/outputs/' + name);
+  }
+  for (const bad of ['../x', 'a/%2e%2E/x', '%2e/x', '.%2e/x', '%2F..%2Fx', 'x\\y', '%5c', '?x', '#x', '%00', '%0a', 'x\n', '%ff']) {
+    assert.throws(() => check('/files/' + bad), /invalid package path/);
+  }
+  assert.equal(check('/%66ulltexts'), '/fulltexts');
+  assert.equal(check(':preview'), ':preview');
+}
+{
+  const { pilotPage, webPage } = await load('src/main/web-links.ts');
+  for (const bad of ['file:///tmp/x', 'javascript:alert(1)', 'http://github.com/x', 'http://127.0.0.1.example/x', 'https://user@github.com/', 'invalid', null]) {
+    assert.equal(webPage(bad), undefined);
+  }
+  for (const local of ['http://localhost:3000', 'http://127.0.0.1:8080', 'http://[::1]:8000']) {
+    assert.equal(pilotPage(local + '/issue', local + '/api'), local + '/issue');
+    assert.throws(() => pilotPage(local + '/issue'), /GitHub/);
+    assert.throws(() => pilotPage(local + '/issue', 'http://localhost:1234'), /GitHub/);
+  }
+  assert.equal(pilotPage('https://github.com/o/r/issues/1#comment'), 'https://github.com/o/r/issues/1#comment');
+  for (const api of ['https://api.git.example', 'https://git.example/api/v3']) {
+    assert.equal(pilotPage('https://git.example/x', api), 'https://git.example/x');
+    assert.throws(() => pilotPage('https://github.com/x', api), /GitHub/);
+  }
+  for (const bad of ['https://github.com.evil.test', 'https://github.com:8000', 'https://github.com@evil.test/', 'blob:https://github.com/x']) {
+    assert.throws(() => pilotPage(bad), /GitHub/);
+  }
+}
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-settings-'));
+  const settings = path.join(dir, 'settings.json');
+  const secrets = path.join(dir, 'secrets.json');
+  try {
+    const { loadSettings, setSecret, getSecret, parseObject, writeJson, DEFAULTS } = await loadMain('src/main/settings.ts', {
+      app: { getPath: () => dir },
+      safeStorage: {
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async s => Buffer.from(s),
+        decryptStringAsync: async b => ({ result: b.toString() }),
+      },
+    });
+    assert.deepEqual(loadSettings(), DEFAULTS);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    for (const bad of ['null', '[]', '"a"', '{']) {
+      assert.equal(parseObject(bad), null);
+      fs.writeFileSync(settings, bad);
+      assert.deepEqual(loadSettings(), DEFAULTS);
+      assert.ok(fs.readdirSync(dir).some(f => f.startsWith('settings.json.corrupt-') && fs.readFileSync(path.join(dir, f), 'utf8') === bad));
+    }
+    const state = path.join(dir, 'ui-state', 'p.json');
+    writeJson(state, { step: 1 });
+    writeJson(state, { step: 2 });
+    assert.throws(() => writeJson(state, { invalid: 1n }));
+    assert.deepEqual(parseObject(fs.readFileSync(state, 'utf8')), { step: 2 });
+    assert.deepEqual(fs.readdirSync(path.dirname(state)), ['p.json']);
+    fs.writeFileSync(secrets, '{broken');
+    await assert.rejects(setSecret('sandbox', 'first'), /corrupt/);
+    const backup = fs.readdirSync(dir).find(f => f.startsWith('secrets.json.corrupt-'));
+    assert.equal(fs.readFileSync(path.join(dir, backup), 'utf8'), '{broken');
+    await Promise.all([setSecret('zenodo', 'prod'), setSecret('sandbox', 'test')]);
+    assert.deepEqual(await Promise.all(['zenodo', 'sandbox'].map(getSecret)), ['prod', 'test']);
+    await Promise.all([setSecret('sandbox', 'memory', { sessionOnly: true }), setSecret('zenodo', 'new')]);
+    assert.equal(await getSecret('sandbox'), 'memory');
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(secrets, 'utf8'))), ['zenodo']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+{
+  const { windowsTerminalArgs } = await load('src/main/processes.ts');
+  const exe = String.raw`C:\Program Files\GitHub CLI\gh.exe`;
+  const args = windowsTerminalArgs([exe, 'auth', 'login']);
+  assert.equal(args[args.indexOf('start') + 1], '""');
+  assert.deepEqual(args.slice(-2), ['/k', `""${exe}" "auth" "login""`]);
+}
 globalThis.window = { reprocrowd: {} };
 {
   const { notAsRecorded, skipped, watchFolder } = await load('src/main/watch.ts');
@@ -76,6 +173,42 @@ globalThis.window = { reprocrowd: {} };
     fs.watch = realWatch;
   }
   if (process.platform === 'linux') {
+    // Delay the delete lookup until after a second rename signals that the directory is back.
+    const realStat = fs.promises.lstat;
+    const inputs = path.join(root, 'inputs');
+    const opened = new Map();
+    let release, stopWatching;
+    try {
+      fs.watch = (dir, ...args) => {
+        const watcher = realWatch(dir, ...args);
+        opened.set(dir, watcher);
+        return watcher;
+      };
+      stopWatching = await watchFolder(root, () => {});
+      const original = opened.get(inputs);
+      let lookups = 0;
+      fs.promises.lstat = async (file, ...args) => {
+        if (file === inputs && ++lookups === 1) {
+          await new Promise(resolve => { release = resolve; });
+          throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+        }
+        return realStat(file, ...args);
+      };
+      const tick = () => new Promise(resolve => setImmediate(resolve));
+      opened.get(root).emit('change', 'rename', 'inputs');
+      await tick();
+      opened.get(root).emit('change', 'rename', 'inputs');
+      await tick();
+      assert.equal(lookups, 1, 'a previous lookup for this path is still pending');
+      release();
+      for (let i = 0; i < 100 && opened.get(inputs) === original; i++) await new Promise(r => setTimeout(r, 10));
+      assert.notEqual(opened.get(inputs), original, 'the replacement has its own watch');
+    } finally {
+      release?.();
+      stopWatching?.();
+      fs.watch = realWatch;
+      fs.promises.lstat = realStat;
+    }
     const dir = path.join(root, 'package');
     fs.mkdirSync(dir);
     const events = [];
@@ -940,11 +1073,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     const requests = [];
     const net = { fetch: async (url, options) => { requests.push(options); return new Response('', { status: 404 }); } };
     const electron = { app: { getPath: () => dir, getVersion: () => '0.0.0', on() {} }, net, safeStorage };
-    const bundled = await build({ entryPoints: ['src/main/api.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron', 'electron-updater'] });
-    const module = { exports: {} };
-    const real = createRequire(import.meta.url);
-    new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
-    const api = module.exports.makeApi({ id: 1 });
+    const api = (await loadMain('src/main/api.ts', electron)).makeApi({ id: 1 });
     assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false, warnVoidPureAi: true });
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } }, warnVoidPureAi: false }));
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
@@ -954,6 +1083,10 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
     await api.checkForUpdates();
     assert.deepEqual(requests.map((o) => o.credentials), ['omit']); // cookies would open the encrypted cookie store
+    net.fetch = async () => Response.json({ tag_name: 'v1.0.0', html_url: 'file:///tmp/installer' });
+    assert.equal((await api.checkForUpdates()).url, 'http://127.0.0.1:9/releases');
+    net.fetch = async () => Response.json({ tag_name: 'v1.0.0', html_url: 'https://github.com/o/r/releases/1' });
+    assert.equal((await api.checkForUpdates()).url, 'https://github.com/o/r/releases/1');
     assert.deepEqual(used, []);
   } finally {
     delete process.env.REPROCROWD_UPDATE_SERVER;
@@ -976,6 +1109,12 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const touched = [];
   const app = { on() {}, getPath: () => { touched.push('getPath'); throw new Error('a start was attempted'); } };
   new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? { app } : real(id), module, module.exports);
+  const { ownerGone } = module.exports;
+  assert.equal(ownerGone(process.pid, true), false);
+  assert.equal(ownerGone(process.pid, false), false);
+  assert.equal(ownerGone(undefined, true), false);
+  assert.equal(ownerGone(undefined, false), true);
+  assert.equal(ownerGone(-1, true), false);
   await module.exports.shutdown();
   await assert.rejects(module.exports.ensure(), /quitting/);
   await assert.rejects(module.exports.restart(), /quitting/);
@@ -1903,9 +2042,25 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(changes.length, 18);
   for (const l of changes) assert.match(l, /, go\)/, l.trim());
 
-  // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
+  // Only the report with non-default comparison settings needs a badge warning.
+  const { customComparison, loadUiState } = await load('src/renderer/state.ts');
+  const defaults = loadUiState(null).compare;
+  assert.equal(customComparison(defaults), false);
+  assert.equal(customComparison({ ...defaults, rounding: 0 }), true);
+  assert.equal(customComparison({ ...defaults, partial_units: 0 }), true);
+  const { affectsPureAiCheck } = await load('src/renderer/paper-home.ts');
+  const paper = { packages: { original_code: { id: 'a' }, recreation: { id: 'b' } } };
+  const modes = new Map([['a', 'edited_ai'], ['b', 'pure_ai']]);
+  assert.equal(affectsPureAiCheck(paper, 'data', modes), true);
+  assert.equal(affectsPureAiCheck(paper, 'code', modes), false);
+  modes.set('a', 'pure_ai');
+  assert.equal(affectsPureAiCheck(paper, 'code', modes), true);
+  assert.equal(affectsPureAiCheck(paper, 'data', new Map()), false);
+  const providers = readFileSync('src/renderer/profiles.ts', 'utf8');
+  assert.match(providers, /await confirmPureAiEdit\(PURE_AI_VOIDING_LABEL.providersEdit\)[\s\S]*?body.hidden = false/);
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
-  assert.doesNotMatch(reportSrc, /confirmPureAiEdit|confirmVoidPureAi/);
+  assert.match(reportSrc, /customComparison\(comparison\) && !\(await this.w.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL.reportEdit\)/);
+  assert.equal(reportSrc.match(/confirmPureAiEdit|confirmVoidPureAi/g).length, 1);
 
   // Tabular numerals applied to comparison numeric columns.
   assert.match(runSrc, /<td class="num">/);
@@ -1987,8 +2142,8 @@ console.log('Activity log, problem reports and banner texts passed.');
   // Wiring checks
   const read = (p) => fs.readFileSync(p, 'utf8');
   const reportSrc = read('src/renderer/repro/report.ts');
-  assert.match(reportSrc, /pilotSubmit\(\{[^}]*expectedRepo:\s*acct\.repo/);
-  assert.match(reportSrc, /deposit\(\{[^}]*expectedSandbox:\s*a\.sandbox[^}]*expectedCreator:\s*\{\s*\.\.\.a\.creator\s*\}/);
+  assert.match(reportSrc, /const submission = \{[^}]*expectedRepo:\s*acct\.repo/);
+  assert.match(reportSrc, /const draft = \{[^}]*expectedSandbox:\s*a\.sandbox[^}]*expectedCreator:\s*\{\s*\.\.\.a\.creator\s*\}/);
   assert.match(reportSrc, /depositAction\(id,\s*action,\s*action === "publish" \? \{ expectedSubmitter \} : undefined\)/);
   const mainApiSrc = read('src/main/api.ts');
   assert.match(mainApiSrc, /pilotRepoChanged\(/);
@@ -1998,12 +2153,14 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(mainIndexSrc, /quitDecision\(/);
   const settingsSrc = read('src/renderer/settings.ts');
   assert.match(settingsSrc, /settingsRequireRestart\(/);
+  assert.match(settingsSrc, /const previous = savedConfigText\(\);[\s\S]*?becfg !== previous[\s\S]*?backendConfig: previous/);
+  assert.match(settingsSrc, /if \(becfg !== previous\) \{\s*await host\.saveBackendConfig\(becfg\);[\s\S]*?if \(token\) await host\.setZenodoToken/);
   assert.match(settingsSrc, /const nextCfg = q<HTMLTextAreaElement>\("\[name=becfg\]"\)\.value;[\s\S]*?await host\.saveBackendConfig\(nextCfg\);[\s\S]*?cfg\.backendConfig = nextCfg;/);
   console.log('Publication, shutdown, and settings safety contracts passed.');
 }
 {
   // Resume requests bind execution consent to the reviewed pass identity and updated_at timestamp.
-  const { buildAutomationRequest } = await load('src/renderer/repro/automation.ts');
+  const { buildAutomationRequest, AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const baseOpts = {
     allow: true,
     mode: 'full',
@@ -2036,6 +2193,35 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(startBody.action, 'start');
   assert.equal(startBody.expected_started_at, undefined);
   assert.equal(startBody.expected_updated_at, undefined);
+  const sent = [];
+  const panel = new AutomationPanel({
+    app: { jats: () => null }, pkg: { post: async (_, body) => sent.push(body) },
+    confirmPureAiEdit: async () => ({}),
+  });
+  panel.act = async (_, fn) => fn();
+  panel.w.confirmPureAiEdit = async () => null;
+  await panel.submit('start');
+  assert.deepEqual(sent, []);
+  panel.state = state;
+  panel.consent = async () => {
+    panel.state = { ...state, updated_at: 'later' };
+    panel.maxRevisions = 5;
+    return true;
+  };
+  await panel.submit('resume');
+  assert.equal(sent[0].expected_updated_at, state.updated_at);
+  assert.equal(sent[0].allow_execution, true);
+  panel.w.confirmPureAiEdit = async () => ({});
+  panel.maxRevisions = 1;
+  await panel.submit('start');
+  assert.equal(sent[1].max_revisions, 1);
+  const report = fs.readFileSync('src/renderer/repro/report.ts', 'utf8');
+  for (const [method, request, send] of [['submitPilot', 'submission', 'pilotSubmit'], ['deposit', 'draft', 'deposit']]) {
+    const body = report.split('private async ' + method + '()')[1].split('} catch')[0];
+    const [before, after] = body.split('await confirmDialog(');
+    assert.ok(before.includes('const ' + request + ' = { note: this.note.trim(), exclude: this.excludeList()'));
+    assert.ok(after.includes('this.w.pkg.' + send + '(' + request + ')'));
+  }
   console.log('Automation resume consent binding contracts passed.');
 }
 {
@@ -2260,4 +2446,48 @@ console.log('Activity log, problem reports and banner texts passed.');
     assert.equal(folder, 'paper-b');
   }
   console.log('Renderer state race & descriptive stage contracts passed.');
+}
+{
+  const { readErrorProblem } = await load('src/main/http-error.ts');
+  const problem = await readErrorProblem(
+    new Response(JSON.stringify({ detail: [{ msg: 'field required' }] }), {
+      status: 422,
+      headers: { 'content-type': 'application/json' },
+    }),
+    'application/json',
+  );
+  assert.equal(problem.code, 'backend_error');
+  assert.match(problem.detail, /field required/);
+
+  const structured = await readErrorProblem(
+    new Response(JSON.stringify({ code: 'job_running', detail: 'busy' }), {
+      status: 409,
+      headers: { 'content-type': 'application/problem+json' },
+    }),
+    'application/problem+json',
+  );
+  assert.equal(structured.code, 'job_running');
+  assert.equal(structured.detail, 'busy');
+
+  const { reportPreview } = await load('src/renderer/repro/report.ts');
+  const prevDomParser = globalThis.DOMParser;
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return {
+        images: [{ getAttribute: () => null }, { getAttribute: () => '' }],
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ textContent: '' }),
+        head: { append() {} },
+        documentElement: { outerHTML: '<html></html>' },
+      };
+    }
+  };
+  try {
+    const out = await reportPreview({}, '<img alt="placeholder">', 'hint');
+    assert.match(out, /^<!doctype html>/);
+  } finally {
+    globalThis.DOMParser = prevDomParser;
+  }
+  console.log('Service error body & report preview missing-src contracts passed.');
 }

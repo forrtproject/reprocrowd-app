@@ -35,6 +35,17 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: 
 
 if (!app.requestSingleInstanceLock() && !process.env.REPROCROWD_MULTI_INSTANCE) {
   app.quit();
+} else {
+  app.whenReady().then(() => {
+    applyTheme(loadSettings().theme);
+    if (hidden) app.dock?.hide();
+    serveUi();
+    menu();
+    initUpdater();
+    createWindow();
+    backend.ensure().catch(() => {}); // start early; the UI shows problems when it asks
+    app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
+  });
 }
 
 const apis = new Map<number, Api>();
@@ -204,15 +215,4 @@ app.on("second-instance", () => {
     if (w.isMinimized()) w.restore();
     w.focus();
   } else createWindow();
-});
-
-app.whenReady().then(() => {
-  applyTheme(loadSettings().theme);
-  if (hidden) app.dock?.hide();
-  serveUi();
-  menu();
-  initUpdater();
-  createWindow();
-  backend.ensure().catch(() => {}); // start early; the UI shows problems when it asks
-  app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });

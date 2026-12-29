@@ -434,7 +434,8 @@ export class Wizard {
       showError("Checking workflow provenance", e);
       return null;
     }
-    if (this.extractionOnly && actionLabel !== PURE_AI_VOIDING_LABEL.inputsEdit) {
+    // AI settings have their own invalidation check once the user chooses the tasks to change.
+    if (this.extractionOnly && actionLabel !== PURE_AI_VOIDING_LABEL.inputsEdit && actionLabel !== PURE_AI_VOIDING_LABEL.providersEdit) {
       const go = await this.confirmExtractionChange(actionLabel, this.provenance?.mode === "pure_ai");
       if (!go || go.breaking) return go;
     }

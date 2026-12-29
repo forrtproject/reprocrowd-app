@@ -2,6 +2,8 @@
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
+import { customComparison } from "../state";
 import { taskProvider } from "../profiles";
 import { ApiError, Creator, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
@@ -34,7 +36,10 @@ export async function reportPreview(pkg: Pkg, html: string, promptHint: string):
     note.textContent = `View prompt used: ${promptHint}`;
     a.replaceWith(note);
   });
-  const local = [...doc.images].filter((img) => !/^[a-z][a-z0-9+.-]*:/i.test(img.getAttribute("src") ?? ""));
+  const local = [...doc.images].filter((img) => {
+    const src = img.getAttribute("src");
+    return Boolean(src) && !/^[a-z][a-z0-9+.-]*:/i.test(src!);
+  });
   await Promise.all(
     local.map(async (img) => {
       const path = img.getAttribute("src")!.split("/").map(encodeURIComponent).join("/");
@@ -327,8 +332,10 @@ export class ReportStep implements Step {
     const preview = body.querySelector<HTMLIFrameElement>("#rp-preview");
     if (preview) preview.srcdoc = this.report!;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
+      const comparison = { rounding: c.rounding, partial_units: c.partial_units };
+      if (customComparison(comparison) && !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.reportEdit))) return;
       this.recordedVerdict = undefined;
-      const r = await this.w.busy("report", "Creating the report", () => this.w.pkg.put<ReportResult>("/report", { rounding: c.rounding, partial_units: c.partial_units }));
+      const r = await this.w.busy("report", "Creating the report", () => this.w.pkg.put<ReportResult>("/report", comparison));
       if (r) {
         this.reportResult = r.data;
         if (this.w.originalCode) {  // the recorded verdict and comparison
@@ -368,7 +375,7 @@ export class ReportStep implements Step {
     body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openUrl(el.dataset.open!).catch((err) => showError("Opening the link", err));
+        (el.hasAttribute("data-pilot") ? host.openPilot : host.openUrl)(el.dataset.open!).catch((err) => showError("Opening the link", err));
       }),
     );
     body.querySelectorAll<HTMLElement>("[data-open-deposit]").forEach((el) =>
@@ -694,7 +701,7 @@ export class ReportStep implements Step {
       ${same?.status === "partial" && same.error ? `<p class="warn-inline small">The last attempt stopped: ${esc(same.error)}. Submitting again resumes it without duplicates.</p>` : ""}
       ${this.pilots.length ? `<h4>Pilot runs of this package</h4><ul class="deposits">${[...this.pilots].reverse().map((p) => `<li class="deposit ${p.status}">
         <div><span class="badge st-${p.status === "published" ? "published" : "draft"}">${p.status === "published" ? `v${p.version}` : p.status === "submitted" ? (refused(p) ? "Refused" : "Waiting for the copy") : "Incomplete"}</span> ${esc(when(p.published_at ?? p.created_at))} · <code>${esc(p.run_key)}</code>${p.synthetic ? ` <span class="badge sandbox">Synthetic</span>` : ""}</div>
-        <div class="actions">${p.issue_url ? `<a href="#" data-open="${esc(p.issue_url)}">Issue</a>` : ""}${p.release_url ?? p.files_url ? ` · <a href="#" data-open="${esc((p.release_url ?? p.files_url)!)}">Files</a>` : ""}${p.comment_url ? ` · <a href="#" data-open="${esc(p.comment_url)}">Run comment</a>` : ""}</div></li>`).join("")}</ul>` : ""}
+        <div class="actions">${p.issue_url ? `<a href="#" data-pilot data-open="${esc(p.issue_url)}">Issue</a>` : ""}${p.release_url ?? p.files_url ? ` · <a href="#" data-pilot data-open="${esc((p.release_url ?? p.files_url)!)}">Files</a>` : ""}${p.comment_url ? ` · <a href="#" data-pilot data-open="${esc(p.comment_url)}">Run comment</a>` : ""}</div></li>`).join("")}</ul>` : ""}
       ${this.otherPilots()}
     </section>`;
   }
@@ -705,27 +712,28 @@ export class ReportStep implements Step {
     const own = this.manifest?.reprocrowd.reproduction_id;
     const others = (this.paperPilots ?? []).filter((p) => p.reproduction_id !== own);
     if (!others.length) return "";
-    return `<h4>Other pilots of this paper</h4><ul class="small">${others.map((p) => `<li><a href="#" data-open="${esc(p.url)}">${pilotLabel(p)}</a>${p.latest_summary ? ` · ${esc(p.latest_summary)}` : ""}</li>`).join("")}</ul>`;
+    return `<h4>Other pilots of this paper</h4><ul class="small">${others.map((p) => `<li><a href="#" data-pilot data-open="${esc(p.url)}">${pilotLabel(p)}</a>${p.latest_summary ? ` · ${esc(p.latest_summary)}` : ""}</li>`).join("")}</ul>`;
   }
 
   private async submitPilot() {
     const at = pressed();
     const acct = this.pilotAccount!;
+    const submission = { note: this.note.trim(), exclude: this.excludeList(), expectedRepo: acct.repo };
     const ok = await confirmDialog(
       "Submit a GitHub pilot",
-      `<p>The issue for this reproduction in <b>${esc(acct.repo)}</b> gets a comment for this run${this.note.trim() ? ", with your note" : ""}, and the run's files are published as a release in your fork of that repository (created if needed; if you own the repository, a draft there instead), from which it copies them. <b>All of it is public.</b></p>
+      `<p>The issue for this reproduction in <b>${esc(acct.repo)}</b> gets a comment for this run${submission.note ? ", with your note" : ""}, and the run's files are published as a release in your fork of that repository (created if needed; if you own the repository, a draft there instead), from which it copies them. <b>All of it is public.</b></p>
        <p class="hint">Copied releases are kept unchanged; later runs are added as new versions. The record says “pilot, unreviewed”.</p>`,
       "Submit",
     );
     if (!ok) return;
     this.w.startTask("pilot", "Submitting to GitHub");
     try {
-      const p = await this.w.pkg.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList(), expectedRepo: acct.repo });
+      const p = await this.w.pkg.pilotSubmit(submission);
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
       this.w.setStatus(`${title} on GitHub`);
       panel("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
         <menu><button value="close">Close</button><button value="view" class="primary">Open the issue</button></menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
-        if (this.returnValue === "view" && p.issue_url) host.openUrl(p.issue_url);
+        if (this.returnValue === "view" && p.issue_url) host.openPilot(p.issue_url).catch((err) => showError("Opening the issue", err));
       });
     } catch (e) {
       this.w.setStatus("Not submitted", "error");
@@ -783,7 +791,8 @@ export class ReportStep implements Step {
   private async deposit() {
     const at = pressed();
     const a = this.account!;
-    const ex = this.excludeList() ?? [];
+    const draft = { note: this.note.trim(), exclude: this.excludeList(), publish: false, expectedSandbox: a.sandbox, expectedCreator: { ...a.creator } };
+    const ex = draft.exclude ?? [];
     const ok = await confirmDialog(
       "Upload to Zenodo",
       `<p>The package ZIP${ex.length ? ` (without ${esc(ex.map((g) => GROUP_LABEL[g]?.toLowerCase() ?? g).join("; "))})` : ""} is uploaded to <b>${a.sandbox ? "the Zenodo sandbox" : "zenodo.org"}</b> as a <b>draft</b> by <b>${esc(a.creator.name)}</b>, with a reserved DOI.</p>
@@ -793,12 +802,12 @@ export class ReportStep implements Step {
     if (!ok) return;
     this.w.startTask("deposit", `Uploading to ${a.sandbox ? "the Zenodo sandbox" : "Zenodo"}`);
     try {
-      const d = await this.w.pkg.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false, expectedSandbox: a.sandbox, expectedCreator: { ...a.creator } });
+      const d = await this.w.pkg.deposit(draft);
       this.w.setStatus("Uploaded as a draft on Zenodo");
       panel("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
         <p>The draft is on ${d.sandbox ? "the Zenodo sandbox" : "Zenodo"}${d.doi ? `, with the reserved DOI <code>${esc(d.doi)}</code>` : ""}. Review it there; publish it there or with <b>Publish…</b> in this step.</p>
-        <menu><button value="close">Close</button><button value="view" class="primary">Review on Zenodo</button></menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
-        if (this.returnValue === "view") host.openUrl(d.url);
+        <menu><button value="close">Close</button><button value="view" class="primary">Review on Zenodo</button></menu></form>`, { at }).addEventListener("close", (event) => {
+        if ((event.currentTarget as HTMLDialogElement).returnValue === "view") this.w.pkg.openDeposit(d.id).catch((err) => showError("Opening the deposit", err));
       });
     } catch (e) {
       this.w.setStatus("Not uploaded", "error");
@@ -806,8 +815,8 @@ export class ReportStep implements Step {
         const d = e.problem?.existing as ZenodoDeposit | undefined;
         panel("dlg-confirm", `<form method="dialog"><h3>Already on Zenodo</h3><p>${esc(e.message)}</p>
           <p class="hint">Any change to the package (for example a new run or report, then a new ZIP), or a different choice of files, makes it a new deposit.</p>
-          <menu><button value="close">Close</button>${d?.url ? `<button value="view" class="primary">Open on Zenodo</button>` : ""}</menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
-          if (this.returnValue === "view" && d?.url) host.openUrl(d.url);
+          <menu><button value="close">Close</button>${d?.id ? `<button value="view" class="primary">Open on Zenodo</button>` : ""}</menu></form>`, { at }).addEventListener("close", (event) => {
+          if ((event.currentTarget as HTMLDialogElement).returnValue === "view" && d?.id) this.w.pkg.openDeposit(d.id).catch((err) => showError("Opening the deposit", err));
         });
       } else showError("Uploading to Zenodo", e, at);
     } finally {

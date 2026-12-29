@@ -24,7 +24,7 @@ export function commandEntries(text: string): Map<string, string> {
     if (!v || typeof v !== "object" || Array.isArray(v)) return;
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
       const key = [...at, k].join(".");
-      if (COMMAND_KEY.test(k) || TOKEN_SERVERS.has(key)) out.set(key, JSON.stringify(x));
+      if (COMMAND_KEY.test(k) || TOKEN_SERVERS.has(key) || key === "run.enforce_sandbox") out.set(key, JSON.stringify(x));
       else walk(x, [...at, k]);
     }
   };
@@ -32,15 +32,18 @@ export function commandEntries(text: string): Map<string, string> {
   return out;
 }
 
-/** The command-bearing values that are new or different in `next`. Removed ones fall back to the built-in defaults. */
+/** Removing a restriction can also change what a command may do. */
 export function changedCommands(previous: string, next: string): string[] {
   const before = commandEntries(previous);
-  return [...commandEntries(next)].filter(([k, v]) => before.get(k) !== v).map(([k, v]) => `${k} = ${v}`);
+  const after = commandEntries(next);
+  const changes = [...after].filter(([k, v]) => before.get(k) !== v).map(([k, v]) => `${k} = ${v}`);
+  for (const k of before.keys()) if (!after.has(k)) changes.push(`${k} = (removed)`);
+  return changes;
 }
 
 export class NotConfirmed extends Error {
   constructor() {
-    super("Not saved: the new command was not confirmed.");
+    super("Not saved: the change was not confirmed.");
     this.name = "NotConfirmed";
   }
 }
@@ -55,10 +58,10 @@ export async function confirmCommands(win: BrowserWindow | null, changes: string
   if (!changes.length) return;
   const opts = {
     type: "warning" as const,
-    title: "Confirm new commands",
-    message: changes.length === 1 ? "ReproCrowd will use this command or server from now on:" : "ReproCrowd will use these commands and servers from now on:",
-    detail: `${changes.join("\n\n")}\n\nOnly confirm a change you made yourself in Settings.`,
-    buttons: ["Cancel", "Use the new command"],
+    title: "Confirm settings changes",
+    message: "These changes affect what ReproCrowd can run or which servers receive your tokens.",
+    detail: `${changes.join("\n\n")}\n\nOnly confirm changes you made yourself.`,
+    buttons: ["Cancel", "Apply changes"],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
@@ -99,7 +102,7 @@ export async function confirmToolSettings(win: BrowserWindow | null, dir: string
     type: "warning" as const,
     title: "AI tool configuration files found",
     message: "This folder contains configuration files for AI coding tools.",
-    detail: lines.join("\n\n"),
+    detail: [dir, ...lines].join("\n\n"),
     buttons: ["Cancel", "Open folder"],
     defaultId: 1,
     cancelId: 0,

@@ -3,6 +3,7 @@
 // its progress, takes the person to the stage where they can act, and resumes it. Consent to run the analysis is asked for
 // each start or resume and never stored. (The problem's `hint` names rc commands, for the CLI; here the stage's button
 // stands in for it.)
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { RUN_AGAIN } from "../shared-extraction";
 import { automationStep } from "./step-states";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
@@ -318,15 +319,18 @@ export class AutomationPanel implements Step {
   }
 
   private async submit(action: AutomationRequest["action"]) {
-    const go = this.w.extractionOnly ? await this.w.confirmExtractionChange(RUN_AGAIN) : {};
+    const go = action === "start"
+      ? await this.w.confirmPureAiEdit(this.w.extractionOnly ? RUN_AGAIN : PURE_AI_VOIDING_LABEL.restart)
+      : this.w.extractionOnly ? await this.w.confirmExtractionChange(RUN_AGAIN) : {};
     if (!go) return;
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !this.w.extractionOnly && (action === "start" ? this.mode === "full" : this.state?.mode !== "extraction");
+    const request = this.request(action, false);
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting Full AI" : "Resuming Full AI", async () => {
-      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow), go);
+      this.state = await this.w.pkg.post<AutomationState>("/automation", { ...request, allow_execution: allow }, go);
     });
   }
 

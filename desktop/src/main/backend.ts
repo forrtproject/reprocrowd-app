@@ -104,9 +104,22 @@ async function rememberIdentity(pid: number, port: number, kind: string) {
   try {
     const id = await identity(pid);
     if (id && fs.existsSync(pidFile()) && fs.readFileSync(pidFile(), "utf8").trim() === String(pid))
-      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, kind, started: id.started }));
+      fs.writeFileSync(identityFile(), JSON.stringify({ pid, port, kind, started: id.started, owner: process.pid }));
   } catch {
     /* no record: a backend left behind is then not stopped */
+  }
+}
+
+/** Only a missing process proves the owner is gone. Older records lack an owner, so rely on the
+ * single-instance lock for those and leave them alone when multiple instances are allowed. */
+export function ownerGone(owner: number | undefined, multi: boolean): boolean {
+  if (owner === undefined) return !multi;
+  if (!Number.isSafeInteger(owner) || owner <= 0) return false;
+  try {
+    process.kill(owner, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
   }
 }
 
@@ -117,13 +130,14 @@ async function rememberIdentity(pid: number, port: number, kind: string) {
  * (development `uv run`, a custom command) with what it started. */
 async function stopStale(): Promise<string | undefined> {
   let pid: number;
-  let known: { pid?: number; port?: number; kind?: string; started?: string } | undefined;
+  let known: { pid?: number; port?: number; kind?: string; started?: string; owner?: number } | undefined;
   try {
     pid = Number(fs.readFileSync(pidFile(), "utf8").trim());
     known = fs.existsSync(identityFile()) ? JSON.parse(fs.readFileSync(identityFile(), "utf8")) : undefined;
   } catch {
     return undefined; // no record
   }
+  if (!ownerGone(known?.owner, !!process.env.REPROCROWD_MULTI_INSTANCE)) return undefined;
   const forget = (): undefined => {
     try {
       fs.rmSync(pidFile(), { force: true });
