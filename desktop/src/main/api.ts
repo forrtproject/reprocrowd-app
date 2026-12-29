@@ -18,7 +18,8 @@ import { DEFAULT_USER_CONFIG } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { pilotRepoChanged, zenodoSubmitterChanged, zenodoUploadTargetChanged } from "./publish-guard";
+import { applyTheme, Creator, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import { notAsRecorded, watchFolder } from "./watch";
 import type { AiSettings, Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
@@ -89,10 +90,13 @@ function ghToken(): Promise<{ token?: string; gh: GhLogin }> {
 
 const NO_GITHUB_TOKEN = "No GitHub login: run “gh auth login” in a terminal (Settings → GitHub pilots → Log in with gh). If gh isn’t installed, get it from https://cli.github.com first.";
 
-function creators() {
-  const c = loadSettings().zenodo.creator;
+function formatCreators(c: Creator) {
   if (!c.name.trim()) return undefined;
   return [{ name: c.name.trim(), ...(c.orcid.trim() ? { orcid: c.orcid.trim() } : {}), ...(c.affiliation.trim() ? { affiliation: c.affiliation.trim() } : {}) }];
+}
+
+function creators() {
+  return formatCreators(loadSettings().zenodo.creator);
 }
 
 async function openOutside(url: string) {
@@ -457,12 +461,18 @@ export function makeApi(wc: WebContents) {
       // ---------- Zenodo ----------
       depositPreview: async (opts: { note: string; exclude?: string[] }) =>
         post(base + "/deposits:preview", { note: opts.note, exclude: opts.exclude, creators: creators(), community: loadSettings().zenodo.community }, 60_000),
-      deposit: async (opts: { note: string; exclude?: string[]; publish: boolean }) => {
+      deposit: async (opts: { note: string; exclude?: string[]; publish: boolean; expectedSandbox?: boolean; expectedCreator?: Creator }) => {
         const s = loadSettings();
         const token = await zenodoToken(s.zenodo.sandbox);
         if (!token) throw new ServiceError(`No Zenodo token for ${s.zenodo.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
+        const current = loadSettings();
+        if (zenodoUploadTargetChanged({ sandbox: opts.expectedSandbox, creator: opts.expectedCreator }, { sandbox: current.zenodo.sandbox, creator: current.zenodo.creator })) {
+          throw new Error("The Zenodo server or creator details changed in Settings while the confirmation was open. Review the destination and upload again.");
+        }
+        const verifiedToken = current.zenodo.sandbox === s.zenodo.sandbox ? token : await zenodoToken(current.zenodo.sandbox);
+        if (!verifiedToken) throw new ServiceError(`No Zenodo token for ${current.zenodo.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
         const r = await request("POST", `${base}/deposits`, {
-          json: { zenodo_token: token, sandbox: s.zenodo.sandbox, note: opts.note, exclude: opts.exclude, creators: creators(), community: s.zenodo.community, publish: opts.publish },
+          json: { zenodo_token: verifiedToken, sandbox: current.zenodo.sandbox, note: opts.note, exclude: opts.exclude, creators: formatCreators(current.zenodo.creator), community: current.zenodo.community, publish: opts.publish },
           timeout: LONG,
         });
         return r.data;
@@ -484,23 +494,35 @@ export function makeApi(wc: WebContents) {
         }
         await openOutside(page.href);
       },
-      depositAction: async (dep: string, action: "refresh" | "publish" | "discard") => {
+      depositAction: async (dep: string, action: "refresh" | "publish" | "discard", opts?: { expectedSubmitter?: Creator }) => {
         if (!["refresh", "publish", "discard"].includes(action) || !/^zen-[0-9a-f]+$/.test(dep)) throw new Error("invalid deposit action");
         const d = await get<any>(`${base}/deposits/${dep}`);
         const token = await zenodoToken(d.sandbox);
         if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
         // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
         const submitter = action === "publish" ? creators()?.[0] : undefined;
+        if (action === "publish" && zenodoSubmitterChanged(opts?.expectedSubmitter, submitter)) {
+          throw new Error("The responsible submitter details changed in Settings while the confirmation was open. Review the submitter and publish again.");
+        }
         return post(`${base}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
       },
 
       // ---------- GitHub pilots (the token is added here) ----------
       pilotPreview: async (opts: { note: string; exclude?: string[] }) =>
         post(base + "/pilots:preview", { note: opts.note, exclude: opts.exclude, repo: loadSettings().github.repo }, 60_000),
-      pilotSubmit: async (opts: { note: string; exclude?: string[] }) => {
+      pilotSubmit: async (opts: { note: string; exclude?: string[]; expectedRepo?: string }) => {
         const { token } = await ghToken();
         if (!token) throw new ServiceError(NO_GITHUB_TOKEN, { status: 400, code: "github_token_missing" });
-        const r = await request("POST", `${base}/pilots`, { json: { github_token: token, repo: loadSettings().github.repo, note: opts.note, exclude: opts.exclude }, timeout: LONG });
+        const configuredRepo = loadSettings().github.repo;
+        let defaultRepo = "";
+        if (opts.expectedRepo !== undefined && (!opts.expectedRepo.trim() || !configuredRepo.trim())) {
+          const st = await get<{ repo?: string }>("/v1/github-pilots", undefined, 10_000).catch(() => undefined);
+          defaultRepo = st?.repo ?? "";
+        }
+        if (pilotRepoChanged(opts.expectedRepo, configuredRepo, defaultRepo)) {
+          throw new Error("The GitHub pilots repository changed in Settings while the confirmation was open. Review the destination and submit again.");
+        }
+        const r = await request("POST", `${base}/pilots`, { json: { github_token: token, repo: configuredRepo, note: opts.note, exclude: opts.exclude }, timeout: LONG });
         return r.data;
       },
     };

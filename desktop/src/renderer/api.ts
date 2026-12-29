@@ -254,11 +254,11 @@ export function forPackage(id: string) {
     loadState: () => on<any>("loadState"),
     saveState: (state: unknown) => on<void>("saveState", state),
     depositPreview: (opts: { note: string; exclude?: string[] }) => on<DepositPreview>("depositPreview", opts),
-    deposit: (opts: { note: string; exclude?: string[]; publish: boolean }) => on<ZenodoDeposit>("deposit", opts),
-    depositAction: (id: string, action: "refresh" | "publish" | "discard") => on<ZenodoDeposit>("depositAction", id, action),
+    deposit: (opts: { note: string; exclude?: string[]; publish: boolean; expectedSandbox?: boolean; expectedCreator?: Creator }) => on<ZenodoDeposit>("deposit", opts),
+    depositAction: (id: string, action: "refresh" | "publish" | "discard", opts?: { expectedSubmitter?: Creator }) => on<ZenodoDeposit>("depositAction", id, action, opts),
     openDeposit: (id: string) => on<void>("openDeposit", id),
     pilotPreview: (opts: { note: string; exclude?: string[] }) => on<PilotPreview>("pilotPreview", opts),
-    pilotSubmit: (opts: { note: string; exclude?: string[] }) => on<GithubPilot>("pilotSubmit", opts),
+    pilotSubmit: (opts: { note: string; exclude?: string[]; expectedRepo?: string }) => on<GithubPilot>("pilotSubmit", opts),
   };
   return pkg;
 }

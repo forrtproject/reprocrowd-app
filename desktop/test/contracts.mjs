@@ -1932,6 +1932,76 @@ console.log('Activity log, problem reports and banner texts passed.');
   console.log('One-page workflow contracts passed.');
 }
 {
+  // Publication destination guards (finding 3), quit probe decision (finding 11), and settings restart/capture (findings 11 & 17).
+  const {
+    pilotRepoChanged,
+    zenodoUploadTargetChanged,
+    zenodoSubmitterChanged,
+    quitDecision,
+  } = await load('src/main/publish-guard.ts');
+  const { settingsRequireRestart, restartConfirmSpec } = await load('src/renderer/settings-guard.ts');
+
+  // GitHub pilots repo drift
+  assert.equal(pilotRepoChanged('forrtproject/reprocrowd-pilots', 'forrtproject/reprocrowd-pilots'), false);
+  assert.equal(pilotRepoChanged('  forrtproject/reprocrowd-pilots ', 'forrtproject/reprocrowd-pilots'), false);
+  assert.equal(pilotRepoChanged('forrtproject/reprocrowd-pilots', '', 'forrtproject/reprocrowd-pilots'), false);
+  assert.equal(pilotRepoChanged('', 'forrtproject/reprocrowd-pilots', 'forrtproject/reprocrowd-pilots'), false);
+  assert.equal(pilotRepoChanged('forrtproject/reprocrowd-pilots', 'other/repo'), true);
+  assert.equal(pilotRepoChanged('', 'other/repo', 'forrtproject/reprocrowd-pilots'), true);
+  assert.equal(pilotRepoChanged(undefined, 'other/repo'), false);
+
+  // Zenodo upload target drift (sandbox + creator identity)
+  const me = { name: 'Doe, Jane', orcid: '0000-0002-1694-233X', affiliation: 'Test U' };
+  assert.equal(zenodoUploadTargetChanged({ sandbox: true, creator: me }, { sandbox: true, creator: { name: ' Doe, Jane ', orcid: '0000-0002-1694-233X', affiliation: 'Test U ' } }), false);
+  assert.equal(zenodoUploadTargetChanged({ sandbox: true, creator: me }, { sandbox: false, creator: me }), true);
+  assert.equal(zenodoUploadTargetChanged({ sandbox: true, creator: me }, { sandbox: true, creator: { ...me, name: 'Roe, John' } }), true);
+  assert.equal(zenodoUploadTargetChanged({ sandbox: true, creator: me }, { sandbox: true, creator: { ...me, orcid: '0000-0001-2345-6789' } }), true);
+  assert.equal(zenodoUploadTargetChanged({ sandbox: true, creator: me }, { sandbox: true, creator: { ...me, affiliation: 'Other U' } }), true);
+  assert.equal(zenodoUploadTargetChanged({ sandbox: false, creator: me }, { sandbox: false, creator: undefined }), true);
+
+  // Zenodo publish submitter drift
+  assert.equal(zenodoSubmitterChanged(me, { name: 'Doe, Jane', orcid: '0000-0002-1694-233X', affiliation: ' Test U' }), false);
+  assert.equal(zenodoSubmitterChanged(me, { ...me, orcid: '' }), true);
+  assert.equal(zenodoSubmitterChanged(me, undefined), true);
+  assert.equal(zenodoSubmitterChanged(undefined, me), false);
+
+  // Quit confirmation decisions
+  assert.equal(quitDecision('stopped', { ok: false }), 'allow');
+  assert.equal(quitDecision('running', { ok: true, work: [] }), 'allow');
+  assert.equal(quitDecision('running', { ok: true, work: ['Full AI'] }), 'warn_running');
+  assert.equal(quitDecision('running', { ok: false }), 'warn_unknown');
+
+  // Settings restart detection & prompt spec
+  const baseCfg = { backendCmd: '', backendConfig: 'a = 1', zenodo: { sandbox: true, community: '' } };
+  assert.equal(settingsRequireRestart(baseCfg, { ...baseCfg, zenodo: { ...baseCfg.zenodo } }), false);
+  assert.equal(settingsRequireRestart(baseCfg, { ...baseCfg, backendCmd: 'custom' }), true);
+  assert.equal(settingsRequireRestart(baseCfg, { ...baseCfg, backendConfig: 'a = 2' }), true);
+  assert.equal(settingsRequireRestart(baseCfg, { ...baseCfg, zenodo: { sandbox: false, community: '' } }), true);
+  assert.equal(settingsRequireRestart(baseCfg, { ...baseCfg, zenodo: { sandbox: true, community: 'reprocrowd' } }), true);
+
+  assert.equal(restartConfirmSpec({ ok: true, work: [] }), null);
+  assert.equal(restartConfirmSpec({ ok: true, work: ['codegen'] })?.confirmLabel, 'Stop it and save');
+  assert.equal(restartConfirmSpec({ ok: true, work: ['codegen'] }, 'Stop it and restart')?.confirmLabel, 'Stop it and restart');
+  assert.equal(restartConfirmSpec({ ok: false })?.confirmLabel, 'Restart anyway');
+
+  // Wiring checks
+  const read = (p) => fs.readFileSync(p, 'utf8');
+  const reportSrc = read('src/renderer/repro/report.ts');
+  assert.match(reportSrc, /pilotSubmit\(\{[^}]*expectedRepo:\s*acct\.repo/);
+  assert.match(reportSrc, /deposit\(\{[^}]*expectedSandbox:\s*a\.sandbox[^}]*expectedCreator:\s*\{\s*\.\.\.a\.creator\s*\}/);
+  assert.match(reportSrc, /depositAction\(id,\s*action,\s*action === "publish" \? \{ expectedSubmitter \} : undefined\)/);
+  const mainApiSrc = read('src/main/api.ts');
+  assert.match(mainApiSrc, /pilotRepoChanged\(/);
+  assert.match(mainApiSrc, /zenodoUploadTargetChanged\(/);
+  assert.match(mainApiSrc, /zenodoSubmitterChanged\(/);
+  const mainIndexSrc = read('src/main/index.ts');
+  assert.match(mainIndexSrc, /quitDecision\(/);
+  const settingsSrc = read('src/renderer/settings.ts');
+  assert.match(settingsSrc, /settingsRequireRestart\(/);
+  assert.match(settingsSrc, /const nextCfg = q<HTMLTextAreaElement>\("\[name=becfg\]"\)\.value;[\s\S]*?await host\.saveBackendConfig\(nextCfg\);[\s\S]*?cfg\.backendConfig = nextCfg;/);
+  console.log('Publication, shutdown, and settings safety contracts passed.');
+}
+{
   // Resume requests bind execution consent to the reviewed pass identity and updated_at timestamp.
   const { buildAutomationRequest } = await load('src/renderer/repro/automation.ts');
   const baseOpts = {

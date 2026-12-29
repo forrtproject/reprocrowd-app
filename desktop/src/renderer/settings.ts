@@ -4,6 +4,7 @@ import { Config, host, UpdateStatus } from "./api";
 import { sandboxControls, sandboxPlatform } from "./isolation";
 import { infoPopup } from "./repro/original-code";
 import type { DependencyInstallScope, RunIsolationStatus } from "./types";
+import { restartConfirmSpec, RunningWorkProbe, settingsRequireRestart } from "./settings-guard";
 import { confirmDialog, esc, modal, orcidCanonical, orcidProblem, showError } from "./util";
 
 const ZENODO = { zenodo: "https://zenodo.org", sandbox: "https://sandbox.zenodo.org" } as const;
@@ -271,12 +272,23 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
   };
   showBackend();
   rawConfig.addEventListener("input", showIsolation);
+  const confirmRestartIfBusy = async (busyConfirmLabel = "Stop it and save"): Promise<boolean> => {
+    let probe: RunningWorkProbe;
+    try {
+      probe = { ok: true, work: await host.runningWork() };
+    } catch {
+      probe = { ok: false };
+    }
+    const spec = restartConfirmSpec(probe, busyConfirmLabel);
+    if (!spec) return true;
+    return confirmDialog(spec.title, spec.body, spec.confirmLabel);
+  };
   const saveRunSetting = async (setting: "sandbox" | "scope", save: () => Promise<string>) => {
     if (savingIsolation || rawConfigEdited()) return showIsolation();
     savingIsolation = setting;
     showIsolation();
     try {
-      if ((await host.runningWork()).length && !(await confirmDialog("Restart the backend?", "<p>Running work will stop and be recorded as interrupted.</p>", "Stop it and save"))) return;
+      if (!(await confirmRestartIfBusy())) return;
       if (!dlg.open || rawConfigEdited()) return;
       q(setting === "scope" ? "#be-dependency-install-hint" : "#be-isolation").textContent = "Saving and restarting…";
       const text = await save();
@@ -304,10 +316,14 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
   q("#be-restart").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
     b.disabled = true;
-    q<HTMLElement>(".backend-line").textContent = "Restarting…";
-    await host.restartBackend().catch(() => {});
-    b.disabled = false;
-    showBackend();
+    try {
+      if (!(await confirmRestartIfBusy("Stop it and restart"))) return;
+      q<HTMLElement>(".backend-line").textContent = "Restarting…";
+      await host.restartBackend().catch(() => {});
+    } finally {
+      b.disabled = false;
+      if (dlg.open) showBackend();
+    }
   });
   q("#be-log").addEventListener("click", async () => {
     const pre = q<HTMLElement>("#be-log-text");
@@ -321,18 +337,21 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
   q("#be-save").addEventListener("click", async (e) => {
     const b = e.target as HTMLButtonElement;
     b.disabled = true;
-    q<HTMLElement>(".backend-line").textContent = "Saving and restarting…";
     try {
-      await host.saveBackendConfig(q<HTMLTextAreaElement>("[name=becfg]").value);
-      cfg.backendConfig = q<HTMLTextAreaElement>("[name=becfg]").value;
+      const nextCfg = q<HTMLTextAreaElement>("[name=becfg]").value;
+      if (!(await confirmRestartIfBusy())) return;
+      q<HTMLElement>(".backend-line").textContent = "Saving and restarting…";
+      await host.saveBackendConfig(nextCfg);
+      cfg.backendConfig = nextCfg;
       configSaved = true;
       // Closed while the backend restarted: the close handler has run already, so say it here.
       if (!dlg.open) window.dispatchEvent(new Event(BACKEND_CONFIG_SAVED));
     } catch (err) {
       showError("Saving the backend configuration", err);
+    } finally {
+      b.disabled = false;
+      if (dlg.open) showBackend();
     }
-    b.disabled = false;
-    showBackend();
   });
   // ---------- updates ----------
   const upd = {
@@ -427,11 +446,23 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
       const token = q<HTMLInputElement>("[name=ztoken]").value.trim();
       const becfg = q<HTMLTextAreaElement>("[name=becfg]").value;
       const commands = { editorCmd: q<HTMLInputElement>("[name=editor]").value.trim(), backendCmd: q<HTMLInputElement>("[name=becmd]").value.trim() };
+      const nextSandbox = server() === "sandbox";
+      const nextCommunity = q<HTMLInputElement>("[name=zcommunity]").value.trim();
       // New commands are confirmed for the whole save first: declining changes nothing.
       await host.confirmSettings(commands, becfg !== cfg.backendConfig ? becfg : undefined);
+      if (
+        settingsRequireRestart(
+          { backendCmd: cfg.backendCmd, backendConfig: cfg.backendConfig, zenodo: { sandbox: cfg.zenodo.sandbox, community: cfg.zenodo.community } },
+          { backendCmd: commands.backendCmd, backendConfig: becfg, zenodo: { sandbox: nextSandbox, community: nextCommunity } },
+        ) &&
+        !(await confirmRestartIfBusy())
+      ) {
+        return;
+      }
       if (token) await host.setZenodoToken(server(), token);
       if (becfg !== cfg.backendConfig) {
         await host.saveBackendConfig(becfg);
+        cfg.backendConfig = becfg;
         configSaved = true;
       }
       const nextWarnVoidPureAi = q<HTMLInputElement>("[name=warnVoidPureAi]").checked;
@@ -443,8 +474,8 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
         ...(nextWarnVoidPureAi !== cfg.warnVoidPureAi ? { warnVoidPureAi: nextWarnVoidPureAi } : {}),
         github: { repo },
         zenodo: {
-          sandbox: server() === "sandbox",
-          community: q<HTMLInputElement>("[name=zcommunity]").value.trim(),
+          sandbox: nextSandbox,
+          community: nextCommunity,
           creator: { name: q<HTMLInputElement>("[name=cr_name]").value.trim(), orcid, affiliation: q<HTMLInputElement>("[name=cr_affil]").value.trim() },
         },
       });

@@ -3,7 +3,7 @@
 // on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { taskProvider } from "../profiles";
-import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { ApiError, Creator, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, pressed, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
@@ -720,7 +720,7 @@ export class ReportStep implements Step {
     if (!ok) return;
     this.w.startTask("pilot", "Submitting to GitHub");
     try {
-      const p = await this.w.pkg.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList() });
+      const p = await this.w.pkg.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList(), expectedRepo: acct.repo });
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
       this.w.setStatus(`${title} on GitHub`);
       panel("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
@@ -793,7 +793,7 @@ export class ReportStep implements Step {
     if (!ok) return;
     this.w.startTask("deposit", `Uploading to ${a.sandbox ? "the Zenodo sandbox" : "Zenodo"}`);
     try {
-      const d = await this.w.pkg.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false });
+      const d = await this.w.pkg.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false, expectedSandbox: a.sandbox, expectedCreator: { ...a.creator } });
       this.w.setStatus("Uploaded as a draft on Zenodo");
       panel("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
         <p>The draft is on ${d.sandbox ? "the Zenodo sandbox" : "Zenodo"}${d.doi ? `, with the reserved DOI <code>${esc(d.doi)}</code>` : ""}. Review it there; publish it there or with <b>Publish…</b> in this step.</p>
@@ -819,6 +819,7 @@ export class ReportStep implements Step {
   private async action(id: string, action: "refresh" | "publish" | "discard") {
     const d = this.deposits.find((x) => x.id === id);
     if (!d) return;
+    let expectedSubmitter: Creator | undefined;
     if (action === "publish") {
       const me = this.account?.creator;
       const problem = me?.name ? orcidProblem(me.orcid ?? "") : "Add your name in Settings.";
@@ -828,10 +829,11 @@ export class ReportStep implements Step {
         }
         return;
       }
+      expectedSubmitter = { ...me! };
       const ok = await confirmDialog(
         "Publish on Zenodo",
         `<p>Record: <b>${esc(d.title)}</b>. Review the draft on Zenodo before publishing it.</p>
-         <p>Responsible submitter: <b>${esc(me!.name)}</b>, ORCID iD <code>${esc(me!.orcid)}</code> <span class="muted">(entered by you; not confirmed by ORCID sign-in)</span>. You become the record's first creator and take responsibility for publishing it. This doesn't mark any result as reviewed by a person.</p>
+         <p>Responsible submitter: <b>${esc(expectedSubmitter.name)}</b>, ORCID iD <code>${esc(expectedSubmitter.orcid)}</code> <span class="muted">(entered by you; not confirmed by ORCID sign-in)</span>. You become the record's first creator and take responsibility for publishing it. This doesn't mark any result as reviewed by a person.</p>
          <p>Publishing makes the record public${d.sandbox ? " on the sandbox" : ""} and registers its DOI${d.doi ? ` <code>${esc(d.doi)}</code>` : ""}.</p>
          <p><b>${d.sandbox ? "Sandbox records are for testing only." : "A published record can't be deleted; later changes become new versions."}</b></p>`,
         "Publish",
@@ -841,6 +843,6 @@ export class ReportStep implements Step {
     }
     if (action === "discard" && !(await confirmDialog("Discard the draft", "<p>The draft and its file are deleted on Zenodo, and the reserved DOI is released.</p>", "Discard", true))) return;
     const label = { refresh: "Checking the deposit on Zenodo", publish: "Publishing on Zenodo", discard: "Discarding the draft" }[action];
-    await this.w.busy(`dep-${id}`, label, () => this.w.pkg.depositAction(id, action));
+    await this.w.busy(`dep-${id}`, label, () => this.w.pkg.depositAction(id, action, action === "publish" ? { expectedSubmitter } : undefined));
   }
 }
