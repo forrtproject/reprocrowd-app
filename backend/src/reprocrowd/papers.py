@@ -20,7 +20,6 @@ import os
 import shutil
 import stat
 import tempfile
-import threading
 from pathlib import Path
 from typing import Literal
 
@@ -30,7 +29,7 @@ from . import badges, descriptive, jobs, metadata, report, verdict, versions
 from .config import settings
 from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
-from .locks import package_lock
+from .locks import file_lock, lock_dir, package_lock
 from .schemas.automation import AutomationState
 from .schemas.badges import Badge, BadgeKind, OtherTrack
 from .schemas.common import Identifier, now
@@ -42,7 +41,6 @@ from .schemas.paper_folder import PaperChecks, PaperFile
 log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
 CHOICES = "paper-checks.json"
-_create_lock = threading.Lock()  # one reproduction folder is created at a time, so a rollback never removes another request's folders
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
 OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
 
@@ -1121,7 +1119,9 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
         for p in ours:
             shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
 
-    with _create_lock:  # the check, all packages and paper.json; not the network calls below
+    # Keep the same lock before and after the first package creates root (package_lock would switch to its inode).
+    key = hashlib.sha256(os.path.normcase(str(root)).encode()).hexdigest()
+    with file_lock(lock_dir() / f"paper-create-{key}.lock"):
         if (root / FILE).exists():
             raise conflict("paper_exists", f"{root} is already a reproduction folder")
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
@@ -1131,8 +1131,8 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
                 folder = root / (track or "extraction")
                 if os.path.lexists(folder):
                     raise conflict("folder_not_empty", f"{folder} appeared while the reproduction folder was being made")
-                ours.append(folder)
                 made.append(registry.create(folder, identifier, track=track, starts_over=earlier, pid=f"{slug(root.name, 34)}-{folder.name.replace('_', '-')}"))
+                ours.append(folder)
             ours.append(root / CHOICES)
             atomic_write(root / CHOICES, dump_json(chosen))
             ours.append(root / FILE)

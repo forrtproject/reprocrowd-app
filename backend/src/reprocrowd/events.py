@@ -10,8 +10,10 @@ One parser per output format, selected by the agent profile's ``events`` setting
 from __future__ import annotations
 
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import threading
 from typing import Callable, Iterable
@@ -22,7 +24,18 @@ Raw = tuple[str, str, str | None, bool | None]  # kind, text, tool, is_error
 TOOL_RESULT_MAX = 2000
 
 
-def _tool_summary(name: str, inp: dict) -> str:
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _objects(value: object) -> Iterable[dict]:
+    if isinstance(value, list):
+        yield from (item for item in value if isinstance(item, dict))
+
+
+def _tool_summary(name: str, inp: object) -> str:
+    if not isinstance(inp, dict):
+        return name
     for key in ("file_path", "filePath", "command", "pattern", "path", "url", "description"):
         if isinstance(inp.get(key), str):
             return f"{name} {inp[key]}"
@@ -33,14 +46,14 @@ def _content_text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+        return "\n".join(c["text"] for c in _objects(content) if c.get("type") == "text" and isinstance(c.get("text"), str))
     return ""
 
 
 def parse_claude(line: str) -> Iterable[Raw]:
     try:
         ev = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         yield ("log", line, None, None)
         return
     if not isinstance(ev, dict):
@@ -50,14 +63,15 @@ def parse_claude(line: str) -> Iterable[Raw]:
     if t == "system" and ev.get("subtype") == "init":
         yield ("start", f"session started (model {ev.get('model') or 'default'})", None, None)
     elif t == "assistant":
-        for c in (ev.get("message") or {}).get("content") or []:
-            if c.get("type") == "text" and c.get("text", "").strip():
+        for c in _objects(_object(ev.get("message")).get("content")):
+            if c.get("type") == "text" and isinstance(c.get("text"), str) and c["text"].strip():
                 yield ("text", c["text"].strip(), None, None)
             elif c.get("type") == "tool_use":
-                yield ("tool_use", _tool_summary(c.get("name", "?"), c.get("input") or {}), c.get("name"), None)
+                name = c.get("name") if isinstance(c.get("name"), str) else None
+                yield ("tool_use", _tool_summary(name or "?", c.get("input")), name, None)
     elif t == "user":
-        for c in (ev.get("message") or {}).get("content") or []:
-            if isinstance(c, dict) and c.get("type") == "tool_result":
+        for c in _objects(_object(ev.get("message")).get("content")):
+            if c.get("type") == "tool_result":
                 text = _content_text(c.get("content"))
                 yield ("tool_result", text[:TOOL_RESULT_MAX], None, bool(c.get("is_error")))
     elif t == "result":
@@ -72,24 +86,24 @@ def parse_opencode(line: str) -> Iterable[Raw]:
     """OpenCode's ``run --format json``: one JSON object per line; a tool call carries its result in ``state``."""
     try:
         ev = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         yield ("log", line, None, None)
         return
     if not isinstance(ev, dict):
         yield ("log", line, None, None)
         return
     t = ev.get("type")
-    part = ev.get("part") or {}
+    part = _object(ev.get("part"))
     if t == "step_start":
         yield ("start", "step started", None, None)
     elif t == "text":
-        txt = (part.get("text") or "").strip()
+        txt = part["text"].strip() if isinstance(part.get("text"), str) else ""
         if txt:
             yield ("text", txt, None, None)
     elif t == "tool_use":
-        tool = part.get("tool", "?")
-        state = part.get("state") or {}
-        yield ("tool_use", _tool_summary(tool, state.get("input") or {}), tool, None)
+        tool = part["tool"] if isinstance(part.get("tool"), str) else "?"
+        state = _object(part.get("state"))
+        yield ("tool_use", _tool_summary(tool, state.get("input")), tool, None)
         status = state.get("status")
         output = state.get("output")
         if status == "error":
@@ -111,14 +125,14 @@ def parse_codex(line: str) -> Iterable[Raw]:
     command, shown when it starts (so a long run is visible) and again with its output when it finishes."""
     try:
         ev = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         yield ("log", line, None, None)
         return
     if not isinstance(ev, dict):
         yield ("log", line, None, None)
         return
     t = ev.get("type")
-    item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+    item = _object(ev.get("item"))
     kind = item.get("type")
     if t == "thread.started":
         yield ("start", "session started", None, None)
@@ -131,17 +145,17 @@ def parse_codex(line: str) -> Iterable[Raw]:
             code = item.get("exit_code")
             yield ("tool_result", str(item.get("aggregated_output") or f"exit {code}")[:TOOL_RESULT_MAX], None, code not in (0, None))
         elif kind == "file_change":
-            paths = ", ".join(f"{c.get('kind', 'edit')} {Path(str(c.get('path', '?'))).name}" for c in item.get("changes") or [] if isinstance(c, dict))
+            paths = ", ".join(f"{c.get('kind', 'edit')} {Path(str(c.get('path', '?'))).name}" for c in _objects(item.get("changes")))
             yield ("tool_use", f"edit {paths}", "edit", None)
         elif kind in ("mcp_tool_call", "web_search"):
             yield ("tool_use", f"{kind} {item.get('tool') or item.get('query') or ''}".strip(), kind, None)
         elif kind == "error":  # a warning; the turn goes on
             yield ("log", str(item.get("message", "")), None, None)
     elif t == "turn.completed":
-        u = ev.get("usage") or {}
+        u = _object(ev.get("usage"))
         yield ("result", f"turn completed ({u.get('input_tokens', '?')} input, {u.get('output_tokens', '?')} output tokens)", None, False)
     elif t == "turn.failed":
-        yield ("result", str((ev.get("error") or {}).get("message") or "turn failed"), None, True)
+        yield ("result", str(_object(ev.get("error")).get("message") or "turn failed"), None, True)
     elif t == "error":  # often recoverable ("Reconnecting... 2/5"); a terminal failure arrives as turn.failed
         yield ("log", str(ev.get("message") or "error"), None, None)
 
@@ -225,28 +239,48 @@ class EventReader:
         self.pos, self.seq, self.partial = 0, 0, b""
         self._tail = b""
 
-    def poll(self, final: bool = False) -> list[JobEvent]:
+    def poll(self, final: bool = False, *, after: int = 0) -> list[JobEvent]:
+        # Publish the cursor, sequence and stateful parser together. On failure the
+        # caller received no events, so the entire batch must still be replayable.
+        parse = deepcopy(self.parse) if isinstance(self.parse, AgyEvents) else self.parse
+        pos, seq, tail = self.pos, self.seq, self._tail
+        partial = bytearray(self.partial)
         out: list[JobEvent] = []
+
+        def emit(raw: bytes | bytearray) -> None:
+            nonlocal seq
+            line = raw.decode("utf-8", errors="replace").rstrip("\r")
+            if line.strip():
+                for kind, text, tool, is_error in parse(line):
+                    seq += 1
+                    if seq > after:
+                        out.append(JobEvent(seq=seq, kind=kind, text=text, tool=tool, is_error=is_error))
+
         if self.path.exists():
             with self.path.open("rb") as f:
-                f.seek(self.pos)
-                data = f.read()
-            self.pos += len(data)
-            if data:
-                self._tail = (self._tail + data)[-_TAIL_SAMPLE_BYTES:]
-            self.partial += data
-        lines = self.partial.split(b"\n")
-        self.partial = b"" if final else lines.pop()
-        for raw in lines:
-            line = raw.decode("utf-8", errors="replace").rstrip("\r")
-            if not line.strip():
-                continue
-            for kind, text, tool, is_error in self.parse(line):
-                self.seq += 1
-                out.append(JobEvent(seq=self.seq, kind=kind, text=text, tool=tool, is_error=is_error))
+                f.seek(pos)
+                end = os.fstat(f.fileno()).st_size  # don't chase a writer indefinitely
+                while pos < end and (data := f.read(min(_CHUNK_BYTES, end - pos))):
+                    pos += len(data)
+                    tail = (tail + data)[-_TAIL_SAMPLE_BYTES:]
+                    lines = data.split(b"\n")
+                    partial.extend(lines[0])
+                    if len(lines) > 1:
+                        emit(partial)
+                        for raw in lines[1:-1]:
+                            emit(raw)
+                        partial = bytearray(lines[-1])
+        if final and partial:
+            emit(partial)
+            partial.clear()
+        self.pos, self.seq, self.partial = pos, seq, bytes(partial)
+        self.parse, self._tail = parse, tail
         return out
 
 
+_CHUNK_BYTES = 64 * 1024
+_MAX_CACHE_EVENTS = 2048
+_MAX_CACHE_BYTES = 1024 * 1024
 _MAX_CACHE_ENTRIES = 64
 _TAIL_SAMPLE_BYTES = 64
 _CACHE_LOCK = threading.Lock()
@@ -260,7 +294,6 @@ class _CachedStream:
     ino: int = -1
     size: int = -1
     mtime_ns: int = -1
-    tail_sample: bytes = b""
     finalized: bool = False
     flushed_partial: bool = False
 
@@ -281,18 +314,6 @@ def _tail_matches(path: Path, pos: int, expected: bytes) -> bool:
         return False
 
 
-def _read_tail_sample(path: Path, pos: int) -> bytes:
-    if pos <= 0:
-        return b""
-    start = max(0, pos - _TAIL_SAMPLE_BYTES)
-    try:
-        with path.open("rb") as f:
-            f.seek(start)
-            return f.read(pos - start)
-    except OSError:
-        return b""
-
-
 def clear_event_cache() -> None:
     with _CACHE_LOCK:
         _READER_CACHE.clear()
@@ -301,13 +322,6 @@ def clear_event_cache() -> None:
 def read_events(path: Path, fmt: str, after: int = 0, final: bool = True) -> list[JobEvent]:
     resolved = str(path.resolve())
     key = (resolved, fmt)
-    try:
-        st = path.stat()
-    except OSError:
-        with _CACHE_LOCK:
-            _READER_CACHE.pop(key, None)
-        return []
-
     with _CACHE_LOCK:
         entry = _READER_CACHE.get(key)
         if entry is None:
@@ -319,44 +333,49 @@ def read_events(path: Path, fmt: str, after: int = 0, final: bool = True) -> lis
             _READER_CACHE.move_to_end(key)
 
     with entry.lock:
-        if (entry.reader is not None and entry.ino == st.st_ino and entry.size == st.st_size
-                and entry.mtime_ns == st.st_mtime_ns and (not final or entry.finalized)):
-            return list(entry.events[after:])
+        try:
+            st = path.stat()
+        except OSError:
+            entry.reader = None
+            entry.events.clear()
+            return []
 
-        can_resume = (
-            entry.reader is not None
-            and entry.ino == st.st_ino
-            and (
-                (st.st_size == entry.size and st.st_mtime_ns == entry.mtime_ns)
-                or (
-                    st.st_size > entry.size
-                    and not entry.flushed_partial
-                    and _tail_matches(path, entry.reader.pos, entry.tail_sample)
-                )
-            )
-        )
-        if not can_resume:
-            entry.reader = EventReader(path, fmt)
-            entry.events = []
-            entry.finalized = False
-            entry.flushed_partial = False
-
-        assert entry.reader is not None
-        had_partial_before = bool(entry.reader.partial)
-        new_events = entry.reader.poll(final=final)
-        if new_events:
-            entry.events.extend(new_events)
-        entry.ino = st.st_ino
-        entry.size = entry.reader.pos
-        entry.mtime_ns = st.st_mtime_ns
-        entry.tail_sample = entry.reader._tail
-        if final:
-            entry.finalized = True
-            # If final=True flushed an unterminated trailing line, a subsequent append must re-read cleanly.
-            if entry.tail_sample and not entry.tail_sample.endswith(b"\n"):
-                entry.flushed_partial = True
-            elif had_partial_before:
-                entry.flushed_partial = True
+        reader = entry.reader
+        # Retain only a suffix. An older cursor replays from disk, with the same sequence numbers.
+        base = reader.seq - len(entry.events) if reader else 0
+        if reader is not None and after >= base and entry.ino == st.st_ino:
+            unchanged = entry.size == st.st_size and entry.mtime_ns == st.st_mtime_ns
+            if unchanged and (not final or entry.finalized):
+                return entry.events[after - base:]
+            if not unchanged and not (st.st_size > entry.size and not entry.flushed_partial
+                                      and _tail_matches(path, reader.pos, reader._tail)):
+                reader = None
         else:
-            entry.finalized = False
-        return list(entry.events[after:])
+            reader = None
+
+        if reader is None:
+            reader = EventReader(path, fmt)
+            previous = []
+        else:
+            previous = entry.events[after - base:]
+        new = reader.poll(final=final, after=after)
+        result = previous + new
+        entry.reader = reader
+        entry.ino, entry.size, entry.mtime_ns = st.st_ino, reader.pos, st.st_mtime_ns
+        entry.finalized = final
+        entry.flushed_partial = final and bool(reader._tail) and not reader._tail.endswith(b"\n")
+
+        # Keep a bounded replay window, including the unfinished line and parser state.
+        if len(reader.partial) > _MAX_CACHE_BYTES or (fmt in STATEFUL and reader.pos > _MAX_CACHE_BYTES):
+            entry.reader = None
+            entry.events = []
+        else:
+            budget = _MAX_CACHE_BYTES - len(reader.partial)
+            retained = []
+            for event in reversed(result[-_MAX_CACHE_EVENTS:]):
+                budget -= len(event.text.encode()) + len((event.tool or "").encode())
+                if budget < 0:
+                    break
+                retained.append(event)
+            entry.events = retained[::-1]
+        return result

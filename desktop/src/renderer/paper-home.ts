@@ -8,6 +8,7 @@ import { groupProvenanceMode, libraryGroupKey } from "./library-list";
 import { OpenPackage } from "./open-package";
 import { keepPlace, Outline, type OutlineItem } from "./outline";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, provenancePillHtml, type PaperHeaderInfo } from "./paper-header";
+import { confirmVoidPureAi, PURE_AI_VOIDING_LABEL } from "./pure-ai-guard";
 import { INLINE, selectorOf } from "./panel";
 import { BACKEND_CONFIG_SAVED } from "./settings";
 import { confirmExtractionChange, RUN_AGAIN } from "./shared-extraction";
@@ -70,6 +71,12 @@ function rememberedOpen(folder: string): Place[] {
 export function packageOf(paper: Pick<Paper, "packages" | "extraction">, place: Place): string | null {
   if (place === "extraction") return paper.extraction?.package_id ?? null;
   return paper.packages[place === "recreation" ? "recreation" : "original_code"]?.id ?? null;
+}
+
+/** Scripts go only to the authors’ workspace. Study inputs can change both tracks. */
+export function affectsPureAiCheck(paper: Pick<Paper, "packages">, role: "code" | "data", modes: ReadonlyMap<string, ProvenanceMode | null>) {
+  const { original_code, recreation } = paper.packages;
+  return [original_code, role === "data" ? recreation : null].some((pkg) => pkg && modes.get(pkg.id) === "pure_ai");
 }
 
 export function openPaper(folder: string) {
@@ -674,8 +681,12 @@ export async function start(folder: string) {
       };
       panel.querySelector<HTMLInputElement>("[name=check]")?.focus({ preventScroll: true });
     });
-    on("[data-input]", (b) => void update(async () =>
-      (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · ")));
+    on("[data-input]", async (b) => {
+      const role = b.dataset.input as "code" | "data";
+      if (affectsPureAiCheck(paper, role, provenances) &&
+          !(await confirmVoidPureAi({ provenanceMode: "pure_ai", actionLabel: PURE_AI_VOIDING_LABEL.inputsEdit }))) return;
+      await update(async () => (await host.paperInputs(folder, role, b.hasAttribute("data-directory"))).join(" · "));
+    });
     on("[data-manage]", (b) => {
       const key = b.dataset.manage as Check;
       if (packageOf(paper, key)) return void openPlace(key, 0);

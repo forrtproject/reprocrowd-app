@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import openalex
+from . import jobs
 from .errors import ApiError, conflict, not_found
 from .identifiers import parse_identifier
 from .package import Package
@@ -17,6 +18,7 @@ PATH = "metadata/openalex.json"
 def fetch(pkg: Package, identifier: str | None, overwrite: bool) -> dict[str, Any]:
     """Fetch the OpenAlex record. Refuses to replace existing metadata (or change the identifier) unless overwrite."""
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         m = pkg.load()
         current = m.reprocrowd.identifier
         ident = parse_identifier(identifier) if identifier else current

@@ -230,3 +230,12 @@ def test_a_conflict_is_shown_and_stays_linked(pkg, monkeypatch):
     group = same_results.find(pkg).linked[0]
     assert group.agreement == "conflict" and group.conflicts == [("T001", "T003"), ("T003", "T005[3,4]")]
     assert [[r.key for r in g] for g in same_results.computed_once(pkg)] == [["T001", "T003", "T005[3,4]"]]
+
+
+def test_approximate_integer_agrees_with_rounded_value():
+    from reprocrowd.printed_results import Slot
+    from reprocrowd.schemas.same_results import ResultRef
+
+    approx = Slot(ResultRef(target="T001"), "80", "~")
+    exact = Slot(ResultRef(target="T002"), "83", None)
+    assert same_results.agreement(approx, exact) == "rounded"

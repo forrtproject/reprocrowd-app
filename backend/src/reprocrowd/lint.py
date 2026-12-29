@@ -277,9 +277,23 @@ def _is_external_path(s: str, script_dir: Path, pkg_root: Path) -> bool:
     return False
 
 
+_MAX_TEXT_FILE = 10 * 1024 * 1024
+
+
+def _regular_file(path: Path, max_bytes: int | None = None) -> bool:
+    try:
+        if path.is_symlink():
+            return False
+        st = path.lstat()
+        import stat as _stat
+        return _stat.S_ISREG(st.st_mode) and (max_bytes is None or st.st_size <= max_bytes)
+    except OSError:
+        return False
+
+
 def _declared_python_packages(root: Path) -> tuple[bool, set[str]]:
     req = root / "requirements.txt"
-    if not req.is_file():
+    if not _regular_file(req, _MAX_TEXT_FILE):
         return False, set()
     declared: set[str] = set()
     for raw in req.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -294,7 +308,7 @@ def _declared_python_packages(root: Path) -> tuple[bool, set[str]]:
 
 def _declared_r_packages(root: Path) -> tuple[bool, set[str]]:
     inst = root / "install.R"
-    if not inst.is_file():
+    if not _regular_file(inst, _MAX_TEXT_FILE):
         return False, set()
     declared: set[str] = set()
     for raw in inst.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -347,7 +361,7 @@ def _non_utf8_text_inputs(pkg: Package) -> list[str]:
         if not recreation.selected(pkg, r):
             continue
         p = pkg.path(r.path)
-        if p.suffix.lower() not in _TEXT_DATA_SUFFIXES or not p.is_file():
+        if p.suffix.lower() not in _TEXT_DATA_SUFFIXES or not _regular_file(p):
             continue
         try:
             _is_valid_utf8(p)
@@ -834,7 +848,7 @@ def check_package(pkg: Package) -> CodeCheckReport:
 
     for r in script_resources:
         p = pkg.path(r.path)
-        if not p.is_file():
+        if not _regular_file(p, _MAX_TEXT_FILE):
             continue
         suffix = p.suffix.lower()
         snake = is_snakefile(r.path)

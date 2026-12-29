@@ -9,6 +9,7 @@ looked up where Python and R are usually installed (run_argv). outputs/results.j
 from __future__ import annotations
 
 import contextvars
+import errno
 import functools
 import glob
 import hashlib
@@ -317,11 +318,11 @@ def _output_fingerprint(path: Path) -> str:
 def _snapshot_outputs(root: Path) -> dict[str, str]:
     """Map package-relative paths under ``outputs/`` (excluding results.json) to normalized hashes."""
     out_dir = root / "outputs"
-    if not out_dir.is_dir():
+    if out_dir.is_symlink() or out_dir.is_junction() or not out_dir.is_dir():
         return {}
     snap: dict[str, str] = {}
     for current, dirs, names in os.walk(out_dir):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not Path(current, d).is_junction())
         for name in sorted(names):
             p = Path(current) / name
             if p.is_symlink() or not p.is_file():
@@ -349,7 +350,12 @@ def _looks_like_clock_num(a: float, b: float, elapsed: float) -> bool:
 
 
 def _rel_diff(a: float, b: float) -> float:
-    return abs(a - b) / max(abs(a), abs(b), 1e-300)
+    scale = max(abs(a), abs(b))
+    if scale == 0:
+        return 0.0
+    if scale < 1e-300:
+        return abs(a - b) / 1e-300
+    return abs(a / scale - b / scale)
 
 
 def _strict(x: Any) -> Any:
@@ -535,15 +541,34 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
         return _start_recreation(pkg, runs, revision_jobs)
 
 
+def _remove_outputs(pkg: Package, outputs: dict[str, str]) -> None:
+    root = pkg.path("outputs")
+    if root.is_symlink() or root.is_junction():
+        return
+    pkg.path(RESULTS).unlink(missing_ok=True)
+    for rel in outputs:
+        pkg.path(rel).unlink(missing_ok=True)
+    # A previous output directory may be a file in the next run. Leave links and non-empty folders alone.
+    folders = []
+    for parent, dirs, _ in root.walk(follow_symlinks=False):
+        dirs[:] = [d for d in dirs if d != ".git" and not (parent / d).is_junction()]
+        if parent != root:
+            folders.append(parent)
+    for folder in reversed(folders):
+        try:
+            folder.rmdir()
+        except OSError as e:
+            if e.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                raise
+
+
 def _clear_live_outputs(pkg: Package, jid: str, stages: tuple[staging.Stage, ...] = ()) -> tuple[dict[str, str], set[str]]:
     """Clear prior outputs/, rebase staged output bases, sync manifest, and capture the pre-run snapshot and runtime caches.
     Called only after staging and job admission succeed so a rejected rerun leaves prior outputs intact."""
     with pkg.locked():
-        pkg.path(RESULTS).unlink(missing_ok=True)
         # Every run starts from a clean outputs/ directory. Its staged copy holds none of the old outputs and nothing it doesn't
         # write comes back, so a figure an earlier run made would otherwise stay as if this run had made it.
-        for rel in _snapshot_outputs(pkg.root):
-            pkg.path(rel).unlink(missing_ok=True)
+        _remove_outputs(pkg, _snapshot_outputs(pkg.root))
         for st in stages:
             staging.rebase(st, pkg, "outputs")
         # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
@@ -649,9 +674,7 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
             run1_state["t_end"] = time.monotonic()
             run1_state["captured"] = True
             # Clean every run-1 output so run 2 must regenerate all artifacts from scratch.
-            res_path.unlink(missing_ok=True)
-            for rel in run1_state["outputs"]:
-                pkg.path(rel).unlink(missing_ok=True)
+            _remove_outputs(pkg, run1_state["outputs"])
             if stage is not None:  # run 2 starts from a staged copy without run 1's outputs, as the project does
                 if (stage.root / "outputs").exists():
                     staging.remove(stage.root / "outputs")
@@ -1378,7 +1401,10 @@ def check_results_at(root: Path, pkg: Package, targets: list[Target]) -> tuple[l
     """Errors and warnings of ``root / outputs/results.json``, checked against ``pkg``'s targets and plan."""
     plan = load_plan(pkg)
     try:
-        raw = json.loads((root / RESULTS).read_bytes())
+        def _reject_nonfinite(token: str) -> None:
+            raise ValueError(f"non-finite JSON constant: {token}")
+
+        raw = json.loads((root / RESULTS).read_bytes(), parse_constant=_reject_nonfinite)
     except (OSError, ValueError) as e:
         return [f"not valid JSON: {e}"], []
     try:

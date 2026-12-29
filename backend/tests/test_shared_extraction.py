@@ -440,3 +440,40 @@ def test_a_change_that_is_meant_stays_so_after_the_question_to_run(monkeypatch):
     monkeypatch.setattr(cli, "_consent_asked", lambda state: next(answers))
     cli._auto_drive("p", {"action": "start"}, breaking=True)
     assert [a for a, _ in sent] == ["start", "resume"] and sent[0][1] == sent[1][1] == cli._meant(True)
+
+
+def test_shared_extraction_converges_with_renamed_fulltext_and_recovers_missing_ref(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    ext = ws.package(EXT)._pkg
+    chk = ws.package(B)._pkg
+    # Pre-seed the check with the same fulltext bytes under a different resource name.
+    from reprocrowd.package import atomic_write
+
+    src_ft = ext.load().by_kind("fulltext")[0]
+    dst_rel = "fulltext/ft-existing-copy.xml"
+    with chk.edit() as m:
+        atomic_write(chk.path(dst_rel), ext.path(src_ft.path).read_bytes())
+        chk.put(m, chk.describe("ft-existing-copy", dst_rel, type=src_ft.type, format=src_ft.format,
+                                mediatype=src_ft.mediatype, meta=src_ft.reprocrowd.model_copy()))
+    ref = shared_extraction.use(chk, update=True)
+    assert ref is not None
+    assert shared_extraction.state(chk) == "current"
+    assert shared_extraction.use(chk, update=True) is None
+
+    # Simulate interruption after saving targets and before writing extraction_snapshot.json.
+    chk.path(extraction_stage.SNAPSHOT_REF_FILE).unlink()
+    recovered = shared_extraction.use(chk, update=True)
+    assert recovered is not None
+    assert extraction_stage.snapshot_ref(chk) is not None
+
+
+def test_invalid_script_does_not_take_shared_extraction(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    check = Registry().get(B)
+    before = check.manifest_bytes(), check.path("targets.json").read_bytes()
+    response = client.put(url(B) + "/script", json={})
+    assert response.status_code == 422 and response.json()["code"] == "request_invalid"
+    assert (check.manifest_bytes(), check.path("targets.json").read_bytes()) == before
+    assert shared(client, B)["use"] == "unused" and ws.package(B).snapshot_ref() is None

@@ -346,16 +346,33 @@ def stop_all() -> None:
         _lock.wait_for(lambda: not _running, timeout=STOP_WAIT_S)
 
 
+def _canonical_text_digest(pkg: Package, r) -> str:
+    """Hash an extraction JSON independently of destination fulltext resource labels."""
+    raw = pkg.path(r.path).read_bytes()
+    try:
+        doc = json.loads(raw)
+        source = doc.get("source") if isinstance(doc, dict) else None
+        if isinstance(source, dict) and isinstance(source.get("fulltexts"), list):
+            doc = {**doc, "source": {**source, "fulltexts": []}}
+            return "sha256:" + curation.canonical_sha256(doc)
+    except (OSError, ValueError):
+        pass
+    return r.hash
+
+
 def load(pkg: Package) -> PaperExtraction:
     """What was extracted, as it holds for the current text and targets. Calls no model and writes nothing."""
     with pkg.locked():
+        m = pkg.load()
         cur = Curation(pkg, "targets")
         targets = sorted((t for t, _ in cur.effective()), key=lambda t: t.id)
         bundles = curation.active_bundles(pkg, targets)
         links, claims = same_results.load(pkg), main_claims.load(pkg)
         cited = {r.extraction for item in [*targets, *bundles] for r in item.refs}
         cited.update(p.extraction for c in claims.claims for p in [*c.quotes, *c.not_extracted])
-        texts = [SourceText(extraction=r.name, sha256=r.hash, cited=r.name in cited) for r in pkg.load().by_kind("extraction")]
+        ext_resources = m.by_kind("extraction")
+        texts = [SourceText(extraction=r.name, sha256=r.hash, cited=r.name in cited) for r in ext_resources]
+        canonical_texts = sorted([r.name, _canonical_text_digest(pkg, r)] for r in ext_resources if r.name in cited)
         origins = curation.item_origins(pkg, "targets", [t.id for t in targets])
         calls = [ExtractionCall(run=r.id, call=r.call.id, recipe=r.call.recipe.name if r.call.recipe else None, model=r.call.model, shown=r.request.get("shown"))
                  for r in cur.load().llm_runs if not r.disabled]
@@ -365,7 +382,7 @@ def load(pkg: Package) -> PaperExtraction:
 
     # Hash the effective content independently of call IDs, timestamps and attribution.
     content = {
-        "texts": sorted([t.extraction, t.sha256] for t in texts if t.cited),
+        "texts": canonical_texts,
         "targets": [t.model_dump(mode="json", exclude_none=True) for t in targets],
         "bundles": [b.model_dump(mode="json", exclude_none=True, exclude={"run"}) for b in sorted(bundles, key=lambda b: b.id)],
         "linked": keys(links.linked),

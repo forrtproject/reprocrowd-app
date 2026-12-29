@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import shutil
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
 
@@ -128,28 +129,33 @@ def add_upload(pkg: Package, filename: str, data: BinaryIO, role: Role | None, n
     return _add_file(pkg, name, lambda dest: copy_limited(data, dest), UploadOrigin(filename=name), role, note, unpack)
 
 
+def _ensure_idle(pkg: Package) -> None:
+    from . import jobs
+
+    jobs.ensure_idle(pkg)
+
+
 def _add_file(pkg: Package, filename: str, write: Callable[[Path], None], origin, role: Role | None, note: str, unpack: bool) -> list[Resource]:
-    with pkg.edit() as m:
-        rel = pkg.free_path(f"inputs/{filename}")
-        dest = pkg.path(rel)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        try:
+    # Keep cleanup under the lock through validation and the manifest write on exit from edit().
+    with pkg.locked(), ExitStack() as rollback:
+        with pkg.edit() as m:
+            _ensure_idle(pkg)
+            rel = pkg.free_path(f"inputs/{filename}")
+            dest = pkg.path(rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.touch(exist_ok=False)
+            rollback.callback(dest.unlink, missing_ok=True)
             write(dest)
-        except BaseException:
-            dest.unlink(missing_ok=True)
-            raise
-        is_zip = unpack and dest.suffix.lower() in ARCHIVE_SUFFIXES and zipfile.is_zipfile(dest)
-        archive = _register(pkg, m, rel, InputMeta(added_at=now(), role=role or ("other" if is_zip else guess_role(rel)), note=note, origin=origin))
-        if not is_zip:
-            return [archive]
-        try:
-            members = _unpack(pkg, m, dest, rel, archive.name, origin)
-        except (zipfile.BadZipFile, ApiError) as e:
-            pkg.remove(m, archive.name)
-            if isinstance(e, ApiError):
-                raise
-            raise invalid("invalid_archive", f"{filename}: {e}")
-        return [archive, *members]
+            is_zip = unpack and dest.suffix.lower() in ARCHIVE_SUFFIXES and zipfile.is_zipfile(dest)
+            archive = _register(pkg, m, rel, InputMeta(added_at=now(), role=role or ("other" if is_zip else guess_role(rel)), note=note, origin=origin))
+            added = [archive]
+            if is_zip:
+                try:
+                    added.extend(_unpack(pkg, m, dest, rel, archive.name, origin, rollback))
+                except zipfile.BadZipFile as e:
+                    raise invalid("invalid_archive", f"{filename}: {e}") from e
+        rollback.pop_all()
+        return added
 
 
 def add_directory(pkg: Package, src: Path, role: Role | None, note: str) -> list[Resource]:
@@ -168,6 +174,7 @@ def add_directory(pkg: Package, src: Path, role: Role | None, note: str) -> list
         raise invalid("directory_empty", f"{src} contains no regular files")
     out = []
     with pkg.edit() as m:
+        _ensure_idle(pkg)
         base = pkg.free_path(f"inputs/{src.name}")
         origin = LocalOrigin(path=src.name)
         for rel in files:
@@ -202,32 +209,40 @@ def _check_unpack_size(pkg: Package, zpath: Path, members: list[zipfile.ZipInfo]
         raise invalid("archive_too_large", f"{zpath.name} unpacks to {total / 1e9:.1f} GB, but only {free / 1e9:.1f} GB is free")
 
 
-def _unpack(pkg: Package, m: Manifest, zpath: Path, rel: str, archive: str, origin) -> list[Resource]:
+def _unpack(pkg: Package, m: Manifest, zpath: Path, rel: str, archive: str, origin, rollback: ExitStack) -> list[Resource]:
     base = pkg.free_path(rel.rsplit(".", 1)[0])
     out: list[Resource] = []
     with zipfile.ZipFile(zpath) as z:
         # Every name is checked before anything is written: zip slip (..), drive prefixes, and line breaks or other control
         # characters, which would end a comment line in the generated master script.
         members = []
+        targets: set[Path] = set()
         for info in z.infolist():
             parts = [p for p in info.filename.replace("\\", "/").split("/") if p not in ("", ".")]
             if info.is_dir() or not parts or parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
                 continue
             member_rel = f"{base}/{'/'.join(parts)}"
             try:
-                members.append((info, member_rel, pkg.path(member_rel)))
+                dest = pkg.path(member_rel)
             except ApiError:
                 raise invalid("invalid_archive", f"unsafe path in zip: {info.filename!r}")
+            if dest in targets:
+                raise invalid("invalid_archive", f"duplicate path in zip: {info.filename!r}")
+            targets.add(dest)
+            members.append((info, member_rel, dest))
         _check_unpack_size(pkg, zpath, [info for info, _, _ in members])
+        if members:
+            folder = pkg.path(base)
+            folder.mkdir()
+            rollback.callback(shutil.rmtree, folder)
         try:
             for info, member_rel, dest in members:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(info) as fsrc, dest.open("wb") as fdst:
+                with z.open(info) as fsrc, dest.open("xb") as fdst:
                     shutil.copyfileobj(fsrc, fdst)
                 out.append(_register(pkg, m, member_rel, InputMeta(added_at=now(), role=guess_role(member_rel), archive=archive, origin=origin)))
-        except BaseException:
-            shutil.rmtree(pkg.path(base), ignore_errors=True)
-            raise
+        except (FileExistsError, NotADirectoryError, IsADirectoryError) as e:
+            raise invalid("invalid_archive", f"conflicting paths in zip: {info.filename!r}") from e
     return out
 
 
@@ -244,6 +259,7 @@ def patch(pkg: Package, name: str, changes: dict[str, Any]) -> Resource:
     if unknown:
         raise invalid("schema_invalid", f"cannot change {', '.join(sorted(unknown))}; patchable: role, note, used")
     with pkg.edit() as m:
+        _ensure_idle(pkg)
         r = get(m, name)
         data = r.reprocrowd.model_dump() | {k: ("" if k == "note" and v is None else v) for k, v in changes.items()}
         r.reprocrowd = InputMeta.model_validate(data)
@@ -277,6 +293,7 @@ def _remove(pkg: Package, m: Manifest, tops: list[Resource]) -> list[str]:
 def delete(pkg: Package, name: str) -> list[str]:
     """Delete an input (an archive with all its members). Members can only be marked unused."""
     with pkg.edit() as m:
+        _ensure_idle(pkg)
         r = get(m, name)
         if r.reprocrowd.archive:
             raise conflict("archive_member", f"{name} belongs to {r.reprocrowd.archive}; mark it unused instead (used: false)")
@@ -288,6 +305,7 @@ def delete_many(pkg: Package, which: str) -> list[str]:
     archives none of whose members is used (archives that are partly used stay, with their unused members, since
     members can't be deleted on their own). Returns the names deleted."""
     with pkg.edit() as m:
+        _ensure_idle(pkg)
         res = m.by_kind("input")
         members: dict[str, list[Resource]] = {}
         for r in res:

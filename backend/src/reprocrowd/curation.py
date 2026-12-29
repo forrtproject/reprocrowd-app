@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
 
-from . import llm, paper_export, providers, recipes, recreation, versions
+from . import jobs, llm, paper_export, providers, recipes, recreation, versions
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, listing_with_ids
@@ -198,6 +198,7 @@ class Curation:
 
     def edit_bundle(self, bid: str, values: dict[str, str | None]) -> TargetBundle:
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             f = self.load()
             for idx, bundle in enumerate(f.bundles):
                 if bundle.id == bid:
@@ -223,6 +224,7 @@ class Curation:
         Releases the package lock during model calls so cancellation and shutdown proceed promptly."""
         pending_runs: list[tuple[str, str, str, list[Action], extract.Extracted]] = []
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             if cancel.is_set():
                 raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
             token = self.link_consistency_token()
@@ -263,6 +265,7 @@ class Curation:
 
         # Re-acquire pkg.locked(), verify neither cancel nor curation changed, then commit.
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             if cancel.is_set():
                 raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
             if self.link_consistency_token() != token:
@@ -343,6 +346,8 @@ class Curation:
 
     def add(self, data: dict[str, Any]) -> Any:
         with self.pkg.locked():
+            # Track B keeps manual target changes during code generation and checks for stale code before launch.
+            jobs.ensure_idle(self.pkg, allow_codegen=self.spec.kind == "targets")
             f = self.load()
             try:
                 fields = self.spec.fields.model_validate(data)
@@ -356,6 +361,7 @@ class Curation:
 
     def delete(self, item_id: str) -> None:
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             f = self.load()
             item, run, _ = self._locate(f, item_id)
             if run is not None:
@@ -398,6 +404,8 @@ class Curation:
         if self.spec.kind == "targets" and (changes.get("type", "number") != "number" or ("bundle" in changes and changes["bundle"] is None)):
             changes.setdefault("role", None)  # only a number in a bundle has one
         with self.pkg.locked():
+            # Track B keeps manual target changes during code generation and checks for stale code before launch.
+            jobs.ensure_idle(self.pkg, allow_codegen=self.spec.kind == "targets")
             f = self.load()
             item, run, entry = self._locate(f, item_id)
             # The operator typed with a number's value ("< .05") replaces the stored comparator. Only for number
@@ -442,6 +450,7 @@ class Curation:
     def drop_overlay(self, item_id: str) -> Any:
         """Restore an LLM entry: drop the user's edit and re-enable it."""
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             f = self.load()
             _, run, entry = self._locate(f, item_id)
             if run is None:
@@ -461,6 +470,7 @@ class Curation:
 
     def patch_run(self, run_id: str, disabled: bool, reason: str | None = None) -> LlmRun:
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             f = self.load()
             run = next((r for r in f.llm_runs if r.id == run_id), None)
             if run is None:
@@ -476,6 +486,7 @@ class Curation:
         """Delete a whole LLM run, its entries with their figures, and the bundles only they were in (unlike disabling, this can't be undone).
         Their ids and the run's number are not issued again."""
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             f = self.load()
             run = next((r for r in f.llm_runs if r.id == run_id), None)
             if run is None:
@@ -527,6 +538,8 @@ class Curation:
                  model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> GeneratedRun:
         """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
         the name of a registered recipe for these items; default the default."""
+        with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
         if self.spec.kind == "targets":
             from . import shared_extraction  # avoid import cycles
 
@@ -545,6 +558,7 @@ class Curation:
                                                          shown=result.shown),)
 
         with self.pkg.locked():
+            jobs.ensure_idle(self.pkg)
             if cancel is not None and cancel.is_set():
                 raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": result.call.id})
             now_there = self.pkg.load().get(extraction)
@@ -844,6 +858,7 @@ def import_targets(pkg: Package, items: list[dict[str, Any]], source_namespace: 
     cur = Curation(pkg, "targets")
     prefix = f"{source_namespace}:" if source_namespace else ""
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         f = cur.load()
         stored = {t.external_id: t for t, _ in cur.effective(include_disabled=True) if t.external_id}
         ids = iter(cur._next_ids(f, len(items)))
@@ -1013,12 +1028,12 @@ def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
 def freeze_targets(pkg: Package) -> ResultsSchema:
     """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
     package, mapping confirmations given for another set of targets are cleared."""
-    from . import jobs, original_code  # avoid import cycles
+    from . import original_code  # avoid import cycles
     from .paper_export import require_workflow_text
 
-    jobs.ensure_idle(pkg)
     cur = Curation(pkg, "targets")
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
         bundles, selection = active_bundles(pkg, targets), target_selection(pkg)

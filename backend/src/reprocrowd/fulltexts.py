@@ -12,12 +12,13 @@ from typing import Any, BinaryIO
 
 from . import formats, metadata, openalex
 from .config import settings
+from . import jobs
 from .errors import ApiError, conflict, invalid, not_found
 from .package import Package, sha256_file, slug
 from .schemas.common import now
 from .converters import CONVERTERS
 from .schemas.manifest import CheckResult, ConvertedOrigin, DocumentRole, FulltextMeta, LocalOrigin, Resource, UploadOrigin, UrlOrigin
-from .uploads import copy_limited, upload_name
+from .uploads import check_upload_size, copy_limited, upload_name
 
 
 def _stem(filename: str) -> str:
@@ -59,6 +60,7 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
             if cache is not None:
                 cache[digest] = (fmt, report)
         with pkg.edit() as m:
+            jobs.ensure_idle(pkg)
             if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None \
                     and src.reprocrowd.kind == "fulltext":
                 role = src.reprocrowd.document_role
@@ -78,8 +80,10 @@ def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, ro
 
 
 def _incoming(pkg: Package) -> Path:
-    d = pkg.path("fulltext")
-    d.mkdir(exist_ok=True)
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        d = pkg.path("fulltext")
+        d.mkdir(exist_ok=True)
     return d / f".incoming-{secrets.token_hex(6)}"
 
 
@@ -89,8 +93,14 @@ def add_local(pkg: Package, path: str, name: str | None = None, role: DocumentRo
         raise ApiError(403, "path_not_allowed", f"{src} is outside the configured allowed_roots")
     if not src.is_file():
         raise ApiError(400, "not_a_file", f"{src} is not a readable file")
+    check_upload_size(src.stat().st_size)
     tmp = _incoming(pkg)
-    shutil.copyfile(src, tmp)
+    try:
+        shutil.copyfile(src, tmp)
+        check_upload_size(tmp.stat().st_size)  # the source may have grown while being copied
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return _accept(pkg, tmp, src.name, LocalOrigin(path=src.name), name, role)
 
 
@@ -159,6 +169,7 @@ def set_role(pkg: Package, name: str, role: DocumentRole | None) -> Resource:
     """Say what a full text is (article, supplement, ...), or clear it with None. Its conversions are the same document,
     so those that had its role follow; a conversion given a role of its own keeps it."""
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         r = m.get(name)
         if r is None or r.reprocrowd.kind != "fulltext":
             raise not_found("full text", name)
@@ -179,6 +190,7 @@ def get(pkg: Package, name: str) -> Resource:
 
 def delete(pkg: Package, name: str) -> None:
     with pkg.edit() as m:
+        jobs.ensure_idle(pkg)
         get(pkg, name)
         users = [r.name for r in m.by_kind("extraction") if name in r.reprocrowd.fulltexts]
         if users:

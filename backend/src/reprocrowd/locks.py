@@ -105,10 +105,12 @@ class Held:
 
 
 def hold(path: Path, tries: int = 5) -> Held | None:
-    """Take the lock on ``path`` without waiting, or None while another process holds it. A few quick retries ride out a
-    probe of the same file. Where it can't be locked at all (see FileLock), a Held that holds nothing."""
+    """Take the lock on ``path`` without waiting, or None while already held. A few quick retries ride out a
+    probe of the same file. Where it can't be locked at all (see FileLock), a Held that excludes only threads in this process."""
     for attempt in range(tries):
         with _held_guard:
+            if str(path) in _held_here:
+                return None
             fd = _acquire(path, blocking=False)
             if fd is not _BUSY:
                 _held_here.add(str(path))

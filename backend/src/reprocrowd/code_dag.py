@@ -450,6 +450,17 @@ def _snake_blocks(source: str) -> list[tuple[str, dict[str, list[str]]]]:
                         while i < len(toks) and toks[i].type != tokenize.NEWLINE:
                             value.append(toks[i])
                             i += 1
+                        # Consume deeper-indented continuation lines belonging to this directive
+                        # (e.g. `input: "a.csv",\n       "b.csv"`).
+                        if i + 1 < len(toks) and toks[i].type == tokenize.NEWLINE and toks[i + 1].type == tokenize.INDENT:
+                            i += 2
+                            depth = 1
+                            while i < len(toks) and depth:
+                                depth += {tokenize.INDENT: 1, tokenize.DEDENT: -1}.get(toks[i].type, 0)
+                                if depth and toks[i].type not in (tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE):
+                                    value.append(toks[i])
+                                i += 1
+                            line_start = True
                     if value:
                         directives.setdefault(t.string, []).append(source[offset(value[0].start):offset(value[-1].end)])
                     continue

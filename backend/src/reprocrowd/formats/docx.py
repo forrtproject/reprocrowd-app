@@ -3,6 +3,7 @@ figures are not extracted (a follow-up)."""
 from __future__ import annotations
 
 import re
+import zipfile
 from pathlib import Path
 
 from ..schemas.document import DocumentDraft, DraftSection
@@ -11,11 +12,28 @@ from .builder import paragraph_from_text
 from .segment import clean
 
 _LEVEL = re.compile(r"(\d+)")
+_MAX_UNPACKED_BYTES = 256 * 1024 * 1024
+
+
+def _check_zip_size(path: Path) -> None:
+    if not zipfile.is_zipfile(path):
+        raise ValueError("not a valid zip archive")
+    total = 0
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            with z.open(info) as stream:
+                while chunk := stream.read(1 << 16):
+                    total += len(chunk)
+                    if total > _MAX_UNPACKED_BYTES:
+                        raise ValueError("expanded .docx archive exceeds safety limit")
 
 
 def _open(path: Path):
     import docx
 
+    _check_zip_size(path)
     return docx.Document(str(path))
 
 
@@ -45,7 +63,7 @@ def parse(path: Path) -> DocumentDraft:
             level = 1
             m = _LEVEL.search(style)
             if m:
-                level = int(m.group(1))
+                level = max(1, int(m.group(1)))
             # Only Word's Title style names the paper: a first "Heading 1" is a section (e.g. Introduction).
             if style.startswith("title"):
                 title = title or text

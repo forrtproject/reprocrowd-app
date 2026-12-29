@@ -218,9 +218,9 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
             scripts.require_template(state.options.template)
     # The pass keeps these whatever changes meanwhile. The profiles it runs with are the reproduction's; those in the request change them.
     opts = state.options
-    opts.llm_profile, opts.llm_model = ai_settings.fix(pkg, "extraction", overrides.get("llm_profile"), overrides.get("llm_model"), breaking=breaking, remakes=False, required=False)
+    opts.llm_profile, opts.llm_model = ai_settings.fix(pkg, "extraction", overrides.get("llm_profile"), overrides.get("llm_model"), breaking=breaking, remakes=False, required=False).choice
     if state.mode != "extraction":
-        opts.agent_profile, opts.agent_model = ai_settings.fix(pkg, "coding", overrides.get("agent_profile"), overrides.get("agent_model"), breaking=breaking, remakes=False, required=False)
+        opts.agent_profile, opts.agent_model = ai_settings.fix(pkg, "coding", overrides.get("agent_profile"), overrides.get("agent_model"), breaking=breaking, remakes=False, required=False).choice
     resumes = req.action == "resume" and (
         previous.status == "interrupted" or bool(previous.problem and previous.problem.code == "execution_consent_required"))
     if state.mode != "extraction":
@@ -400,12 +400,16 @@ class _Pass:
         with self.phase_lock:
             self.check_cancel()
             job = launch()
+            # Persist the launched job immediately (including revision_jobs) so a crash before wait()
+            # cannot reset the consumed revision budget on resume.
+            self.stage(stage, job.id)
         return self.wait(stage, job)
 
     def wait(self, stage: Stage, job: Job) -> Job:
         """Follow exactly the job this pass started until it ended and released the package. No timeout of its own: the job
         has its profile's or the run's."""
-        self.stage(stage, job.id)
+        if self.state.job != job.id or self.state.stage != stage:
+            self.stage(stage, job.id)
         asked = False
         while True:
             if (rec := jobs.ended(self.pkg, job.id)) is not None:

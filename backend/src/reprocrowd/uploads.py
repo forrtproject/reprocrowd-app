@@ -1,7 +1,6 @@
 """Uploaded files (multipart): safe names and a size limit."""
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import BinaryIO
 
@@ -19,12 +18,16 @@ def upload_name(filename: str | None) -> str:
     return name
 
 
+def check_upload_size(size: int) -> None:
+    limit = settings().max_upload_mb
+    if size > limit * 2**20:
+        raise ApiError(413, "upload_too_large", f"uploads are limited to {limit} MB")
+
+
 def copy_limited(data: BinaryIO, dest: Path) -> None:
-    limit = settings().max_upload_mb * 2**20
     n = 0
     with dest.open("wb") as out:
         while chunk := data.read(1 << 20):
             n += len(chunk)
-            if n > limit:
-                raise ApiError(413, "upload_too_large", f"uploads are limited to {settings().max_upload_mb} MB")
+            check_upload_size(n)
             out.write(chunk)

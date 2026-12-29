@@ -1,6 +1,7 @@
 """Files the script step writes for the code-generation agent, and the format the agent must produce."""
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal
 from typing import Literal
@@ -177,6 +178,13 @@ class OutputResult(Model):
 
     @model_validator(mode="after")
     def _interval(self):
+        if isinstance(self.value, float) and not math.isfinite(self.value):
+            raise ValueError("value must be finite")
+        if self.table is not None:
+            for row in self.table:
+                for cell in row:
+                    if isinstance(cell, float) and not math.isfinite(cell):
+                        raise ValueError("table cell values must be finite")
         if self.interval is None:
             return self
         if not all(_PLAIN_DECIMAL.fullmatch(x) for x in self.interval):

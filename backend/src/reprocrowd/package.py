@@ -70,12 +70,13 @@ def atomic_write(path: Path, data: bytes) -> None:
 def dump_json(data: BaseModel | Any) -> bytes:
     if isinstance(data, BaseModel):
         data = data.model_dump(mode="json", exclude_none=True)
-    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    return (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
 
 
 class Package:
     def __init__(self, pid: str, root: Path):
         self.id, self.root = pid, root
+        self.if_match: set[str] | None = None  # only on the fresh handle for a conditional HTTP request
         self.resources_changed = False  # cumulative across edits made through this handle
 
     @property
@@ -96,6 +97,17 @@ class Package:
             return p.read_bytes()
         except FileNotFoundError:
             raise ApiError(410, "package_missing", f"{p} no longer exists")
+
+    @staticmethod
+    def _etag(data: bytes) -> str:
+        return '"' + hashlib.sha256(data).hexdigest()[:20] + '"'
+
+    def etag(self) -> str:
+        return self._etag(self.manifest_bytes())
+
+    def check_precondition(self) -> None:
+        if self.if_match is not None and (current := self.etag()) not in self.if_match:
+            raise ApiError(412, "precondition_failed", "the package changed since you read it (ETag mismatch)", {"etag": current})
 
     def load(self) -> Manifest:
         """datapackage.json, at an older version through its reader (versions.READERS): such a package is only shown, edit()
@@ -131,6 +143,8 @@ class Package:
         data = dump_json(m)
         atomic_write(self.root / MANIFEST, data)
         _saved[str(self.root)] = data
+        if self.if_match is not None:  # subsequent edits in this request must see our own write
+            self.if_match = {self._etag(data)}
 
     def restore_manifest(self, data: bytes) -> None:
         """Restore exact prior datapackage.json bytes on rollback while keeping own-write tracking consistent."""
@@ -143,7 +157,7 @@ class Package:
 
     @contextmanager
     def edit(self) -> Iterator[Manifest]:
-        with self._lock:
+        with self.locked():
             self._ensure_no_job_elsewhere()  # before the block changes anything
             versions.ensure_writable(self.root)
             from . import history
@@ -161,6 +175,7 @@ class Package:
     @contextmanager
     def locked(self) -> Iterator[None]:
         with self._lock:
+            self.check_precondition()
             yield
 
     # ---------- files and resources ----------

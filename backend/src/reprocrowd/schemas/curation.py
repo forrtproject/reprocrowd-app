@@ -242,6 +242,22 @@ class TargetsFile(Model):
     bundles: list[TargetBundle] = Field(default_factory=list, description="the findings that targets belong to")
     last_bundle: int = Field(0, ge=0, description="highest bundle number ever issued; ids of deleted bundles are not reused")
 
+    @model_validator(mode="after")
+    def _unique_ids(self):
+        seen: set[str] = set()
+        for item in self.manual:
+            if item.id in seen:
+                raise ValueError(f"duplicate target id: {item.id}")
+            seen.add(item.id)
+        for run in self.llm_runs:
+            for entry in run.entries:
+                if entry.base.id in seen:
+                    raise ValueError(f"duplicate target id: {entry.base.id}")
+                if isinstance(entry.edit, dict) and entry.edit.get("id") not in (None, entry.base.id):
+                    raise ValueError(f"target edit id {entry.edit.get('id')} does not match base id {entry.base.id}")
+                seen.add(entry.base.id)
+        return self
+
 
 class ActionsFile(Model):
     """actions.json"""
@@ -252,6 +268,22 @@ class ActionsFile(Model):
     llm_runs: list[LlmRun[Action]] = Field(default_factory=list)
     last_item: int = Field(0, ge=0, description="highest item number ever issued; ids of deleted items are not reused")
     last_run: int = Field(0, ge=0, description="highest run number ever issued; numbers of deleted runs are not reused")
+
+    @model_validator(mode="after")
+    def _unique_ids(self):
+        seen: set[str] = set()
+        for item in self.manual:
+            if item.id in seen:
+                raise ValueError(f"duplicate action id: {item.id}")
+            seen.add(item.id)
+        for run in self.llm_runs:
+            for entry in run.entries:
+                if entry.base.id in seen:
+                    raise ValueError(f"duplicate action id: {entry.base.id}")
+                if isinstance(entry.edit, dict) and entry.edit.get("id") not in (None, entry.base.id):
+                    raise ValueError(f"action edit id {entry.edit.get('id')} does not match base id {entry.base.id}")
+                seen.add(entry.base.id)
+        return self
 
 
 # ---------- what the LLM is asked to return ----------
