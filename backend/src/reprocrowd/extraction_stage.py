@@ -223,6 +223,14 @@ def progress(pkg: Package) -> Progress | None:
         return _progress.get(pkg.root)
 
 
+def clear_progress(pkg: Package) -> None:
+    """Drop a finished or failed direct-extraction status unless a direct run holds this package's slot."""
+    slot_key = str(locks.automation_slot(pkg.root))
+    with _lock:
+        if slot_key not in _running:
+            _progress.pop(pkg.root, None)
+
+
 def _stage(pkg: Package, stage: str) -> None:
     with _lock:
         _progress[pkg.root] = ("running", stage, "")
@@ -528,6 +536,7 @@ def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
         if last and not force:
             previous = get_snapshot(pkg, last)
             if snapshot_matches(previous, result, edited, selection):
+                clear_progress(pkg)
                 return previous
         snap = ExtractionSnapshot(
             number=last + 1, taken_at=now(), sha256=result.sha256, source_package=pkg.id, has_person_edits=edited,
@@ -544,6 +553,7 @@ def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
             except FileExistsError as e:
                 raise conflict("snapshot_exists", f"Snapshot {snap.number} already exists") from e
         history.record_event(pkg, action="snapshot_taken", component="extraction", detail=str(snap.number))
+        clear_progress(pkg)
         return snap
 
 

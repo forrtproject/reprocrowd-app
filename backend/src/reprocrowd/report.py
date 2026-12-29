@@ -1049,8 +1049,12 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             raise
 
 
-def require_archive_matches(pkg: Package) -> Path:
+def require_archive_matches(pkg: Package, *, _shared_checked: bool = False) -> Path:
     """The current shareable archive, checked before opening for download."""
+    if not _shared_checked:
+        from . import shared_extraction  # avoid import cycles
+
+        shared_extraction.require_current(pkg)
     with pkg.locked():
         path = archive_path(pkg)
         evidence.require_fresh_run(pkg)  # the ZIP's code and inputs must still be what the run launched from

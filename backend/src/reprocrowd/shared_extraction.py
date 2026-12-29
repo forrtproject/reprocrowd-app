@@ -23,17 +23,19 @@ from .package import Package
 from .schemas.badges import BadgeKind
 from .schemas.extraction_snapshot import ExtractionSnapshotRef
 
-Use = Literal["own", "unused", "current", "outdated"]
+Use = Literal["own", "unused", "current", "outdated", "unavailable"]
 #: The checks that work from targets, by track. The descriptive check reads the paper and the scripts, no targets.
 CHECKS: dict[papers.Track, BadgeKind] = {"original_code": "computational", "recreation": "recreation"}
 OUTDATED = "The paper's extraction changed since this check used it"
 CHANGED = f"{OUTDATED}. Bring the check up to date."
+UNAVAILABLE = "The paper's shared extraction package is missing, unregistered, or unreadable"
 
 
 class SharedExtraction(BaseModel):
-    extraction: str | None = Field(description="the package of the paper's extraction; null when this package keeps its own targets")
+    extraction: str | None = Field(description="the package of the paper's extraction; null when this package keeps its own targets or its paper's extraction is unavailable")
     use: Use | None = Field(description="how this check stands to it. own: it keeps its own targets; unused: it hasn't built on the extraction yet; "
-                                        "current: it uses the extraction as it is now; outdated: the extraction changed since. "
+                                        "current: it uses the extraction as it is now; outdated: the extraction changed since; "
+                                        "unavailable: the paper's declared extraction is missing, unregistered, or unreadable. "
                                         "null for the extraction itself")
     rerun: bool = Field(description="this check took a change of the extraction and hasn't run with it yet, so its results are from before")
     target_count: int = Field(description="targets in use in the paper's extraction")
@@ -49,6 +51,8 @@ def refuse_own(pkg: Package) -> None:
     if (source := source_of(pkg)) is not None:
         raise conflict("extraction_shared", "All checks of a paper share its extraction, so its targets can't be changed in one of them. "
                        "Change them in the paper's extraction.", {"extraction": source.id})
+    if papers.missing_extraction(pkg):
+        raise conflict("extraction_unavailable", f"{UNAVAILABLE}. Restore or re-register the paper's extraction before editing targets.")
 
 
 def _fresh(pkg: Package) -> bool:
@@ -59,7 +63,7 @@ def _fresh(pkg: Package) -> bool:
 def state(pkg: Package) -> Use:
     source = source_of(pkg)
     if source is None:
-        return "own"
+        return "unavailable" if papers.missing_extraction(pkg) else "own"
     if _fresh(pkg):
         return "unused"
     if _fresh(source):
@@ -71,14 +75,17 @@ def state(pkg: Package) -> Use:
 
 
 def changed(pkg: Package) -> str | None:
-    """That the extraction changed since the check took it, or None."""
-    return CHANGED if state(pkg) == "outdated" else None
+    """That the extraction changed since the check took it, is unavailable, or None."""
+    now = state(pkg)
+    if now == "unavailable":
+        return UNAVAILABLE
+    return CHANGED if now == "outdated" else None
 
 
 def outdated(pkg: Package) -> str | None:
-    """Why what the check made no longer counts, or None: the extraction changed, or the check took the change and hasn't run with it yet."""
+    """Why what the check made no longer counts, or None: the extraction changed or is unavailable, or the check took the change and hasn't run with it yet."""
     if source_of(pkg) is None:
-        return None
+        return UNAVAILABLE if papers.missing_extraction(pkg) else None
     if why := changed(pkg):
         return why
     ref, frozen = extraction_stage.snapshot_ref(pkg), curation.load_frozen(pkg)
@@ -95,6 +102,8 @@ def outdated(pkg: Package) -> str | None:
 
 def require_current(pkg: Package) -> None:
     """Before the results are shared."""
+    if state(pkg) == "unavailable":
+        raise conflict("extraction_unavailable", f"{UNAVAILABLE}. Restore or re-register it before sharing.")
     if why := outdated(pkg):
         raise conflict("extraction_outdated", why)
     if why := ai_settings.outdated(pkg):
@@ -156,6 +165,8 @@ def users(source: Package) -> list[BadgeKind]:
 def status(pkg: Package) -> SharedExtraction:
     source = source_of(pkg)
     if source is None:
+        if papers.missing_extraction(pkg):
+            return SharedExtraction(extraction=None, use="unavailable", rerun=False, target_count=0, used_by=[])
         if not _is_shared(pkg):
             return SharedExtraction(extraction=None, use="own", rerun=False, target_count=0, used_by=[])
         source = pkg
@@ -178,6 +189,8 @@ def use(pkg: Package, *, update: bool = False) -> ExtractionSnapshotRef | None:
     None: nothing to take (no shared extraction, an empty one, or it is in use already)."""
     source = source_of(pkg)
     if source is None:
+        if papers.missing_extraction(pkg):
+            raise conflict("extraction_unavailable", f"{UNAVAILABLE}. Restore or re-register it before updating this check.")
         return None
     now = state(pkg)
     if now == "current":
@@ -206,6 +219,8 @@ def ensure(pkg: Package, options: extraction_stage.Options, ask: extraction_stag
     """For an automated workflow: finish the paper's extraction if that is still to be done, waiting for one that runs, and use it. Returns
     warnings."""
     source = source_of(pkg)
+    if source is None and papers.missing_extraction(pkg):
+        raise conflict("extraction_unavailable", f"{UNAVAILABLE}. Restore or re-register it before running this check.")
     assert source is not None and ask.cancel is not None
     while True:
         try:

@@ -1577,6 +1577,10 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(sharedStageHtml({ ...shared, use: 'outdated' }, true), /id="rp-use-extraction" class="primary" aria-disabled="true" aria-busy="true">Updating/);
   assert.match(sharedStageHtml({ ...shared, use: 'unused', target_count: 0 }), /no targets yet/);
   assert.match(sharedStageHtml({ ...shared, use: 'own' }), /Use them for the whole paper/);
+  const unavailableHtml = sharedStageHtml({ ...shared, extraction: null, use: 'unavailable', target_count: 0, used_by: [] });
+  assert.match(unavailableHtml, /class="warn-soft"/);
+  assert.match(unavailableHtml, /missing, unregistered, or unreadable/);
+  assert.doesNotMatch(unavailableHtml, /rp-use-extraction/);
 
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
@@ -1827,6 +1831,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
   const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
   assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
   assert.deepEqual(withExtraction(ran), ran);
