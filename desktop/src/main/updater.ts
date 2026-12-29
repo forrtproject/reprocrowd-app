@@ -21,6 +21,7 @@ import { app, BrowserWindow, dialog, net, shell } from "electron";
 import { autoUpdater, ProgressInfo, UpdateInfo } from "electron-updater";
 import fs from "node:fs";
 import path from "node:path";
+import { webPage } from "./web-links";
 import { loadSettings } from "./settings";
 
 export type UpdateMode = "auto" | "notify" | "off";
@@ -64,9 +65,10 @@ function githubRepo(): { owner: string; repo: string } {
   } catch {}
   return { owner: "forrtproject", repo: "reprocrowd-app" };
 }
-const releaseNotes = (version: string) =>
-  server() ? `${server()}/releases/tag/v${version}` : `https://github.com/${githubRepo().owner}/${githubRepo().repo}/releases/tag/v${version}`;
-const releasesPage = () => (server() ? `${server()}/releases` : `https://github.com/${githubRepo().owner}/${githubRepo().repo}/releases/latest`);
+const releaseSite = () => webPage(server())?.href.replace(/\/+$/, "") ?? `https://github.com/${githubRepo().owner}/${githubRepo().repo}`;
+const releaseNotes = (version: string) => `${releaseSite()}/releases/tag/v${version}`;
+const releasesPage = () => `${releaseSite()}/releases${server() ? "" : "/latest"}`;
+const openRelease = (url: string) => shell.openExternal(webPage(url)?.href ?? releasesPage());
 const latestReleaseApi = () => (server() ? `${server()}/releases/latest` : `https://api.github.com/repos/${githubRepo().owner}/${githubRepo().repo}/releases/latest`);
 
 // ---------- what this installation can do ----------
@@ -190,7 +192,7 @@ async function checkRelease(): Promise<UpdateStatus> {
   const version = (rel.tag_name || rel.name || "").replace(/^v/i, "");
   if (!/^\d+\.\d+/.test(version)) return errorStatus(new Error(`the latest release has no version number (tag “${rel.tag_name ?? ""}”)`));
   if (compareVersions(version, current()) <= 0) return { state: "not-available", current: current() };
-  return { state: "manual", current: current(), version, url: rel.html_url || releasesPage(), howTo: howTo() };
+  return { state: "manual", current: current(), version, url: webPage(rel.html_url)?.href ?? releasesPage(), howTo: howTo() };
 }
 
 // ---------- auto: electron-updater ----------
@@ -316,7 +318,7 @@ async function offerDownload(s: Extract<UpdateStatus, { state: "manual" }>) {
     message: `ReproCrowd ${s.version} is available (you have ${s.current}).`,
     detail: s.howTo,
   });
-  if (response === 0) await shell.openExternal(s.url);
+  if (response === 0) await openRelease(s.url);
 }
 
 async function offerAvailable(s: Extract<UpdateStatus, { state: "available" }>) {
@@ -329,7 +331,7 @@ async function offerAvailable(s: Extract<UpdateStatus, { state: "available" }>) 
     message: `ReproCrowd ${s.version} is available (you have ${s.current}).`,
     detail: "Download now; you'll be asked to restart when ready. Your reproductions and settings stay.",
   });
-  if (response === 1) await shell.openExternal(s.url);
+  if (response === 1) await openRelease(s.url);
   if (response !== 0) return;
   startDownload();
   await afterDownload();
@@ -367,7 +369,7 @@ export async function promptUpdate() {
       break;
     case "error": {
       const { response } = await box({ type: "warning", title: "Updates", message: s.message, detail: `${s.detail ?? ""}\n\nYou can also get new versions from the release page.`.trim(), buttons: ["OK", "Open the release page"], defaultId: 0, cancelId: 0 });
-      if (response === 1 && s.url) await shell.openExternal(s.url);
+      if (response === 1 && s.url) await openRelease(s.url);
       break;
     }
   }

@@ -670,13 +670,13 @@ function newDialog(earlier?: EarlierReproduction) {
       ? `Already on Zenodo: ${records.length} ReproCrowd record${records.length > 1 ? "s" : ""} for this paper — ${records.map((r) => `<a href="#" data-url="${esc(r.url)}">${esc(r.creators.join("; ") || "record")}, ${esc(r.published ?? "")}</a>`).join(" · ")}.`
       : "";
     const github = pilots.length
-      ? `Pilots on GitHub (unreviewed): ${pilots.length} reproduction${pilots.length > 1 ? "s" : ""} of this paper — ${pilots.map((p) => `<a href="#" data-url="${esc(p.url)}">${pilotLabel(p)}</a>`).join(" · ")}.`
+      ? `Pilots on GitHub (unreviewed): ${pilots.length} reproduction${pilots.length > 1 ? "s" : ""} of this paper — ${pilots.map((p) => `<a href="#" data-pilot data-url="${esc(p.url)}">${pilotLabel(p)}</a>`).join(" · ")}.`
       : "";
     rec.innerHTML = `<p class="notice small">${[zenodo, github].filter(Boolean).join("<br>")} You can still make your own.</p>`;
     rec.querySelectorAll<HTMLElement>("[data-url]").forEach((a) =>
       a.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openUrl(a.dataset.url!);
+        (a.hasAttribute("data-pilot") ? host.openPilot : host.openUrl)(a.dataset.url!).catch((err) => showError("Opening the link", err));
       }),
     );
   }
@@ -875,13 +875,13 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
       ? `Already on Zenodo: ${records.length} ReproCrowd record${records.length > 1 ? "s" : ""} for this paper — ${records.map((r) => `<a href="#" data-url="${esc(r.url)}">${esc(r.creators.join("; ") || "record")}, ${esc(r.published ?? "")}</a>`).join(" · ")}.`
       : "";
     const github = pilots.length
-      ? `Pilots on GitHub (unreviewed): ${pilots.length} reproduction${pilots.length > 1 ? "s" : ""} of this paper — ${pilots.map((p) => `<a href="#" data-url="${esc(p.url)}">${pilotLabel(p)}</a>`).join(" · ")}.`
+      ? `Pilots on GitHub (unreviewed): ${pilots.length} reproduction${pilots.length > 1 ? "s" : ""} of this paper — ${pilots.map((p) => `<a href="#" data-pilot data-url="${esc(p.url)}">${pilotLabel(p)}</a>`).join(" · ")}.`
       : "";
     recBox.innerHTML = `<p class="notice small">${[zenodo, github].filter(Boolean).join("<br>")} You can still make your own.</p>`;
     recBox.querySelectorAll<HTMLElement>("[data-url]").forEach((a) =>
       a.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openUrl(a.dataset.url!);
+        (a.hasAttribute("data-pilot") ? host.openPilot : host.openUrl)(a.dataset.url!).catch((err) => showError("Opening the link", err));
       }),
     );
   }

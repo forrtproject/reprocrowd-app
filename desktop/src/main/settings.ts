@@ -2,6 +2,7 @@
 // Electron's safeStorage). The Zenodo tokens are secrets; one per server, since zenodo.org and its sandbox have
 // separate accounts.
 import { app, nativeTheme, safeStorage } from "electron";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -59,7 +60,18 @@ export const DEFAULTS: Settings = {
   warnVoidPureAi: true,
 };
 
-function readJson(file: string): any {
+export function parseObject(text: string): Record<string, any> | null {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // Incomplete or invalid JSON.
+  }
+  return null;
+}
+
+function readJson(file: string, writingSecret = false): Record<string, any> {
+  let text: string;
   try {
     if (process.platform !== "win32" && (fs.statSync(file).mode & 0o077) !== 0) {
       // Written 0644 by older versions. Best effort: a failed chmod must not make the file read as empty (setSecret would
@@ -68,20 +80,32 @@ function readJson(file: string): any {
         fs.chmodSync(file, 0o600);
       } catch {}
     }
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return {};
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw e; // A read failure must never turn a later save into a reset.
   }
+  const parsed = parseObject(text);
+  if (parsed) return parsed;
+  let stamp = Date.now();
+  while (fs.existsSync(`${file}.corrupt-${stamp}`)) stamp++;
+  const backup = `${file}.corrupt-${stamp}`;
+  fs.renameSync(file, backup);
+  if (writingSecret) throw new Error(`The saved tokens file was corrupt and moved to ${backup}. Check the backup before saving again.`);
+  return {};
 }
 
 /** On macOS and Linux only the user may read the app's settings (commands it runs, the GitHub repo) and secrets, whatever
  *  the umask. (On Windows the mode is ignored; the files are in the user's own AppData, which other users can't read.) */
-function writeJson(file: string, data: unknown, mode = 0o600) {
+export function writeJson(file: string, data: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.rmSync(tmp, { force: true }); // a stale .tmp would keep its own mode: create it afresh
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode, flag: "wx" });
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 const str = (v: unknown, d: string) => (typeof v === "string" ? v : d);
@@ -156,18 +180,23 @@ export async function getSecret(key: string): Promise<string | undefined> {
  * app can't finish quitting until that is answered. Nothing that loads by itself (the start page, a workflow step) may call safeStorage. */
 export const hasSecret = (key: string) => sessionSecrets.has(key) || typeof readJson(secretsFile())[key] === "string";
 
+// Keep each read/encrypt/write together, including clears and changes to session-only storage.
+let secretWrites = Promise.resolve();
+
 /** sessionOnly: keep the value in memory until the app quits, and drop any saved copy. */
-export async function setSecret(key: string, value: string | null, { sessionOnly = false } = {}) {
-  sessionSecrets.delete(key);
-  const all = readJson(secretsFile());
-  if (value && sessionOnly) {
-    sessionSecrets.set(key, value);
-    delete all[key];
-  } else if (value) {
-    if (!(await available())) throw new Error("This system offers no secure storage for the token (no keyring).");
-    all[key] = (await encrypt(value)).toString("base64");
-  } else delete all[key];
-  writeJson(secretsFile(), all, 0o600);
+export function setSecret(key: string, value: string | null, { sessionOnly = false } = {}) {
+  const write = secretWrites.then(async () => {
+    const all = readJson(secretsFile(), true);
+    if (value && !sessionOnly) {
+      if (!(await available())) throw new Error("This system offers no secure storage for the token (no keyring).");
+      all[key] = (await encrypt(value)).toString("base64");
+    } else delete all[key];
+    writeJson(secretsFile(), all);
+    if (value && sessionOnly) sessionSecrets.set(key, value);
+    else sessionSecrets.delete(key);
+  });
+  secretWrites = write.catch(() => {}); // Reject this caller, but let the next save proceed.
+  return write;
 }
 
 export const zenodoKey = (server: ZenodoServer) => `zenodo-token:${server}`;
