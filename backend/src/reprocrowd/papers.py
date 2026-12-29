@@ -168,6 +168,16 @@ def extraction_for(pkg: Package) -> Package | None:
     return _listed_package(paper, root.parent, None)
 
 
+def missing_extraction(pkg: Package) -> bool:
+    """Whether ``pkg`` is a track listed under its own name in a v2 paper whose declared extraction package is missing, unregistered, or unreadable."""
+    track = pkg.load().reprocrowd.track
+    root = pkg.root.resolve()
+    paper = read(root.parent)
+    if not track or not paper or paper.folder(root.parent, track) != root or paper.extraction_folder(root.parent) is None:
+        return False
+    return _listed_package(paper, root.parent, None) is None
+
+
 def _edited(pkg: Package, m) -> str | None:
     """A recorded file that isn't the one the report registered (edited or removed since)."""
     recorded = {r.path: r for r in m.resources}
@@ -881,7 +891,9 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
-    if outdated and (outdated == shared_extraction.CHANGED or outdated == ai_settings.outdated(pkg)) and not shared_extraction.reviewing(pkg, state):
+    if outdated and (outdated == shared_extraction.UNAVAILABLE
+                     or ((outdated == shared_extraction.CHANGED or outdated == ai_settings.outdated(pkg))
+                         and not shared_extraction.reviewing(pkg, state))):
         return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
     if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
         # Resume is still required even when the user has since fixed the prerequisite.

@@ -147,6 +147,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "config_invalid": (409, "The configuration file can't be read or used"),
     "profiles_removed": (409, "The configuration lacks a profile the service is using; restart the service to use it"),
     "extraction_outdated": (409, "The paper's extraction changed since this check used it; bring the check up to date"),
+    "extraction_unavailable": (409, "The paper's shared extraction package is missing, unregistered, or unreadable"),
     "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
     "extraction_archive_invalid": (422, "The extraction archive failed validation"),
     "extraction_archive_missing": (409, "Create the extraction archive first"),

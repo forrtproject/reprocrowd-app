@@ -1111,8 +1111,8 @@ export interface AiSettings {
 export interface SharedExtraction {
   /** The extraction's package; null when this package keeps its own targets. */
   extraction: string | null;
-  /** null for the extraction itself. own: targets from before the extraction was shared; outdated: it changed since the check used it. */
-  use: "own" | "unused" | "current" | "outdated" | null;
+  /** null for the extraction itself. own: targets from before the extraction was shared; outdated: it changed since the check used it; unavailable: the declared extraction is missing, unregistered, or unreadable. */
+  use: "own" | "unused" | "current" | "outdated" | "unavailable" | null;
   /** The check took a change of the extraction and hasn't run with it yet. */
   rerun: boolean;
   target_count: number;

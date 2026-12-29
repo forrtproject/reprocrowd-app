@@ -302,6 +302,124 @@ def test_results_do_not_count_while_the_extraction_cannot_be_read(client, study)
     assert "can't be read" in papers._outdated(Registry().get(B))
 
 
+def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_path, study, sandboxed):  # noqa: F811
+    ws, root = study
+    path, pkg = configure_track_a(client, A, tmp_path)
+    post(client, path, action="start", allow_execution=True)
+    assert settle(client, path)["status"] == "completed"
+    report.write_archive(pkg)
+    assert ws.paper(root).checks["computational"].status == "completed"
+    ext_pkg = Registry().get(EXT)
+    [t] = ws.package(EXT).targets()
+
+    # 1. Unregister the extraction package (files remain on disk).
+    Registry().remove(EXT)
+    try:
+        assert shared(client, A) == {"extraction": None, "use": "unavailable", "rerun": False, "target_count": 0, "used_by": []}
+        assert shared(client, B)["use"] == "unavailable"
+        r = client.patch(url(A) + f"/targets/{t.id}", json={"description": "Edited"})
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.post(url(A) + "/extraction:use")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.put(url(A) + "/archive")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+            r = client.get(archive_url)
+            assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", (archive_url, r.text)
+        paper = ws.paper(root)
+        assert not paper.packages["original_code"].current
+        assert paper.checks["computational"].status == "stale"
+        assert paper.checks["recreation"].status == "stale"
+    finally:
+        Registry().create(ext_pkg.root, None, adopt=True, pid=EXT)
+
+    # Re-registering restores the check (current again if extraction content is unchanged).
+    assert shared(client, A)["use"] == "current"
+    # Edit extraction while registered, unregister, verify re-registering restores "outdated".
+    assert client.patch(url(EXT) + f"/targets/{t.id}", params={"breaking": True}, json={"description": "Changed"}).status_code == 200
+    assert shared(client, A)["use"] == "outdated"
+    Registry().remove(EXT)
+    assert shared(client, A)["use"] == "unavailable"
+    Registry().create(ext_pkg.root, None, adopt=True, pid=EXT)
+    assert shared(client, A)["use"] == "outdated"
+
+    # 2. Corrupt the extraction package's manifest.
+    manifest_path = ext_pkg.path("datapackage.json")
+    original_manifest = manifest_path.read_bytes()
+    manifest_path.write_text("{corrupt", encoding="utf-8")
+    try:
+        assert shared(client, A)["use"] == "unavailable"
+        r = client.patch(url(A) + f"/targets/{t.id}", json={"description": "Edited"})
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.put(url(A) + "/archive")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+            r = client.get(archive_url)
+            assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", (archive_url, r.text)
+        paper = ws.paper(root)
+        assert not paper.packages["original_code"].current
+        assert paper.checks["computational"].status == "stale"
+    finally:
+        manifest_path.write_bytes(original_manifest)
+    assert shared(client, A)["use"] == "outdated"
+
+    # 3. Genuine standalone package and v1 folder stay "own".
+    standalone_dir = tmp_path / "standalone"
+    standalone = ws.create(standalone_dir, track="recreation")
+    assert shared(client, standalone.id)["use"] == "own"
+    v1_path = root / "paper.json"
+    v2_text = v1_path.read_text(encoding="utf-8")
+    v1_data = {k: v for k, v in json.loads(v2_text).items() if k != "extraction"} | {"schema_version": "1"}
+    v1_path.write_text(json.dumps(v1_data), encoding="utf-8")
+    try:
+        assert shared(client, A)["use"] == "own"
+        assert shared(client, B)["use"] == "own"
+    finally:
+        v1_path.write_text(v2_text, encoding="utf-8")
+
+
+def test_archive_download_and_status_refuse_outdated_extraction_and_changed_ai_settings(client, tmp_path, study, sandboxed, monkeypatch):  # noqa: F811
+    from reprocrowd.config import settings
+
+    ws, root = study
+    ws.extract_paper(root)
+    path, pkg = configure_track_a(client, A, tmp_path)
+    post(client, path, action="start", allow_execution=True)
+    assert settle(client, path)["status"] == "completed"
+    assert client.put(url(A) + "/archive").status_code in (200, 201)
+    assert client.get(url(A) + "/archive/status").status_code == 200
+    assert client.get(url(A) + "/archive").status_code == 200
+
+    t = ws.package(EXT).targets()[0]
+    orig_desc = t.description
+    assert client.patch(url(EXT) + f"/targets/{t.id}", params={"breaking": True}, json={"description": "Different description"}).status_code == 200
+    for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+        r = client.get(archive_url)
+        assert r.status_code == 409 and r.json()["code"] == "extraction_outdated", (archive_url, r.text)
+
+    # Restore extraction -> archive status and download succeed again.
+    assert client.patch(url(EXT) + f"/targets/{t.id}", json={"description": orig_desc}).status_code == 200
+    assert client.get(url(A) + "/archive/status").status_code == 200
+    assert client.get(url(A) + "/archive").status_code == 200
+
+    # Change AI settings -> archive status and download refuse with ai_settings_changed.
+    from test_automation import new_package
+
+    rec_url = new_package(client, tmp_path / "rec_ai")
+    post(client, rec_url, action="start", allow_execution=True)
+    assert settle(client, rec_url)["status"] == "completed"
+    assert client.put(rec_url + "/archive").status_code in (200, 201)
+    assert client.get(rec_url + "/archive/status").status_code == 200
+    assert client.get(rec_url + "/archive").status_code == 200
+    cfg = settings()
+    monkeypatch.setitem(cfg.llm_profiles, "other", cfg.llm_profiles[cfg.llm_default_profile].model_copy(update={"model": "other-1"}))
+    r = client.patch(rec_url + "/ai-settings", params={"breaking": True}, json={"tasks": {"extraction": {"profile": "other"}}})
+    assert r.status_code == 200, r.text
+    for archive_url in (rec_url + "/archive/status", rec_url + "/archive"):
+        r = client.get(archive_url)
+        assert r.status_code == 409 and r.json()["code"] == "ai_settings_changed", (archive_url, r.text)
+
+
 def test_an_extraction_pass_of_a_check_is_not_resumed(study):
     pkg, stamp = Registry().get(B), automation.now()
     automation._save(pkg, automation.AutomationState(mode="extraction", status="cancelled", stage="targets", started_at=stamp, updated_at=stamp))
@@ -312,7 +430,11 @@ def test_an_extraction_pass_of_a_check_is_not_resumed(study):
 
 def test_a_change_that_is_meant_stays_so_after_the_question_to_run(monkeypatch):
     sent = []
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, params=None: sent.append((body["action"], params)) or {})
+    stamp = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(
+        cli, "call",
+        lambda method, path, body=None, params=None: sent.append((body["action"], params)) or {"started_at": stamp, "updated_at": stamp},
+    )
     monkeypatch.setattr(cli, "_auto_wait", lambda pkg, state, stop=None: state)
     answers = iter([True, False])
     monkeypatch.setattr(cli, "_consent_asked", lambda state: next(answers))
