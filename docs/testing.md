@@ -16,7 +16,9 @@ Run live checks locally before merging qualifying changes into `main`. GitHub Ac
 
 ### When live verification is required
 
-Apply this gate to the aggregate diff entering `main` whenever it changes any of the following runtime behaviours (including via configuration defaults or dependencies):
+Ask one question: **with the same inputs, could a live run now go differently, or record or conclude something different?** That covers what a model is sent, how its answer is used, which steps run, and what is stored or judged. If so, or if you can't tell, the gate applies. If the change only affects how outcomes that are already recorded are read, labelled or shown, it doesn't.
+
+In detail, apply this gate to the aggregate diff entering `main` whenever it changes any of the following runtime behaviours (including via configuration defaults or dependencies):
 
 - Provider invocation, model selection, permissions, environment, structured output, parsing, retries, cancellation, or token accounting.
 - Model-facing prompts, recipes, schemas, context selection, extraction, mapping, code generation, or advisory assessments.
@@ -24,7 +26,9 @@ Apply this gate to the aggregate diff entering `main` whenever it changes any of
 - Paper conversion or input preparation that changes what models or scripts receive.
 - Comparison, evidence, verdicts, or reports when changing how live workflow outputs are consumed or judged.
 
-Changes confined to documentation, tests, CI maintenance, styling, unrelated UI, or mechanical refactors without runtime effects remain offline-only.
+Changes confined to documentation, tests, CI maintenance, styling, unrelated UI, status labels worked out from existing records, or mechanical refactors without runtime effects remain offline-only. A label that also decides what runs, is reused, or may be archived or submitted is not exempt.
+
+Decide this yourself and write the answer with its reason on the PR, for example "Live check: not needed, only labels of recorded runs change". Don't leave it as an open question for the reviewer. Ask the human operator only when you can't tell, or for an exception to a check that is needed.
 
 ### Procedure
 
