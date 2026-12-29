@@ -131,6 +131,17 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     running = client.get("/v1/jobs").json()
     assert [(r["package"], r["job"]["id"], r["job"]["status"]) for r in running] == [(pkg, job["id"], "running")]
     assert client.get("/v1/running").json() == [{"package": pkg, "kind": "codegen"}]
+    # Finding 11: unregistering the package while work runs must not hide it from /v1/running.
+    pkg_root = Path(client.get(P).json()["path"])
+    assert client.delete(P).status_code == 204
+    try:
+        assert client.get("/v1/running").json() == [{"package": f"(unregistered) {pkg_root.name}", "kind": "codegen"}]
+    finally:
+        # Re-register so the cancel below can address it cleanly.
+        re_reg = client.post("/v1/packages", json={"path": str(pkg_root), "adopt": True})
+        assert re_reg.status_code in (200, 201)
+        pkg = re_reg.json()["id"]
+        P = f"/v1/packages/{pkg}"
     assert client.delete(f"{P}/jobs/{job['id']}").status_code == 202
     job = wait(client, pkg, job["id"])
     assert job["status"] == "cancelled" and job["model_used"] == "fake-agent-1"

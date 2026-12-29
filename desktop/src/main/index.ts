@@ -7,6 +7,7 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { Api, closePackages, makeApi, runningWork, unwatch } from "./api";
+import { quitDecision, RunningWorkProbe } from "./publish-guard";
 import { quitHandler } from "./quit";
 import { initUpdater, promptUpdate } from "./updater";
 import { applyTheme, loadSettings } from "./settings";
@@ -157,20 +158,38 @@ function menu() {
 
 // ---------- quitting ----------
 
-/** With work still running, ask first. */
+/** With work still running (or if checking fails), ask first. */
 async function confirmQuit(): Promise<boolean> {
   if (backend.status().state !== "running") return true;
-  const work = await runningWork(3000).catch(() => []);
-  if (!work.length) return true;
-  const { response } = await dialog.showMessageBox({
-    type: "warning",
-    buttons: ["Quit anyway", "Keep running"],
-    defaultId: 1,
-    cancelId: 1,
-    title: "Work is still running",
-    message: `Still running: ${work.join(", ")}.`,
-    detail: "Quitting stops the backend; what is running is ended and recorded as interrupted.",
-  });
+  let probe: RunningWorkProbe;
+  try {
+    probe = { ok: true, work: await runningWork(3000) };
+  } catch {
+    probe = { ok: false };
+  }
+  const decision = quitDecision(backend.status().state, probe);
+  if (decision === "allow") return true;
+  const { response } = await dialog.showMessageBox(
+    decision === "warn_unknown"
+      ? {
+          type: "warning",
+          buttons: ["Quit anyway", "Keep running"],
+          defaultId: 1,
+          cancelId: 1,
+          title: "Could not check running work",
+          message: "Could not check whether work is still running.",
+          detail: "Quitting stops the backend and interrupts any active work.",
+        }
+      : {
+          type: "warning",
+          buttons: ["Quit anyway", "Keep running"],
+          defaultId: 1,
+          cancelId: 1,
+          title: "Work is still running",
+          message: `Still running: ${(probe as { ok: true; work: string[] }).work.join(", ")}.`,
+          detail: "Quitting stops the backend; what is running is ended and recorded as interrupted.",
+        },
+  );
   return response === 0;
 }
 app.on("before-quit", quitHandler(confirmQuit, () => Promise.allSettled([docling.shutdown(), backend.shutdown()]), () => app.quit()));

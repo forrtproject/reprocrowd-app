@@ -1487,7 +1487,8 @@ def running_jobs(page: Paged):
                      "Clients ask before they stop or restart the service, which ends all of it as `interrupted`.")
 def running_work(page: Paged):
     ids = {p.root.resolve(): p.id for p in Registry().list()}
-    return page([M.RunningWork(package=pid, kind=kind) for root, kind in lifecycle.running() if (pid := ids.get(root.resolve()))])
+    return page([M.RunningWork(package=ids.get(root.resolve()) or f"(unregistered) {root.name}", kind=kind)
+                 for root, kind in lifecycle.running()])
 
 
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
