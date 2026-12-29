@@ -1953,7 +1953,7 @@ def delete_descriptive(pkg: Pkg):
                      "analysis again first; the earlier ZIP is left as it was. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "checks_busy", "run_stale", "extraction_replaced",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "checks_busy", "run_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
                      "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
@@ -1968,10 +1968,11 @@ def put_archive(pkg: Pkg, response: Response):
          description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
                      "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`), "
                      "and analysis code or inputs changed since the latest run (`run_stale`).",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
+    shared_extraction.require_current(pkg)  # outside pkg.locked(): reads the paper's extraction package
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
-        path = report.require_archive_matches(pkg)
+        path = report.require_archive_matches(pkg, _shared_checked=True)
         f = path.open("rb")
 
     def chunks():
@@ -2044,10 +2045,11 @@ def import_extraction(
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
+    shared_extraction.require_current(pkg)  # outside pkg.locked(): reads the paper's extraction package
     with pkg.locked():
-        report.require_archive_matches(pkg)
+        report.require_archive_matches(pkg, _shared_checked=True)
         return pkg.load().reprocrowd.archive
 
 

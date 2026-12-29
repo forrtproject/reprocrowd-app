@@ -323,6 +323,9 @@ def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_p
         assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
         r = client.put(url(A) + "/archive")
         assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+            r = client.get(archive_url)
+            assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", (archive_url, r.text)
         paper = ws.paper(root)
         assert not paper.packages["original_code"].current
         assert paper.checks["computational"].status == "stale"
@@ -350,6 +353,9 @@ def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_p
         assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
         r = client.put(url(A) + "/archive")
         assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+            r = client.get(archive_url)
+            assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", (archive_url, r.text)
         paper = ws.paper(root)
         assert not paper.packages["original_code"].current
         assert paper.checks["computational"].status == "stale"
@@ -370,6 +376,48 @@ def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_p
         assert shared(client, B)["use"] == "own"
     finally:
         v1_path.write_text(v2_text, encoding="utf-8")
+
+
+def test_archive_download_and_status_refuse_outdated_extraction_and_changed_ai_settings(client, tmp_path, study, sandboxed, monkeypatch):  # noqa: F811
+    from reprocrowd.config import settings
+
+    ws, root = study
+    ws.extract_paper(root)
+    path, pkg = configure_track_a(client, A, tmp_path)
+    post(client, path, action="start", allow_execution=True)
+    assert settle(client, path)["status"] == "completed"
+    assert client.put(url(A) + "/archive").status_code in (200, 201)
+    assert client.get(url(A) + "/archive/status").status_code == 200
+    assert client.get(url(A) + "/archive").status_code == 200
+
+    t = ws.package(EXT).targets()[0]
+    orig_desc = t.description
+    assert client.patch(url(EXT) + f"/targets/{t.id}", params={"breaking": True}, json={"description": "Different description"}).status_code == 200
+    for archive_url in (url(A) + "/archive/status", url(A) + "/archive"):
+        r = client.get(archive_url)
+        assert r.status_code == 409 and r.json()["code"] == "extraction_outdated", (archive_url, r.text)
+
+    # Restore extraction -> archive status and download succeed again.
+    assert client.patch(url(EXT) + f"/targets/{t.id}", json={"description": orig_desc}).status_code == 200
+    assert client.get(url(A) + "/archive/status").status_code == 200
+    assert client.get(url(A) + "/archive").status_code == 200
+
+    # Change AI settings -> archive status and download refuse with ai_settings_changed.
+    from test_automation import new_package
+
+    rec_url = new_package(client, tmp_path / "rec_ai")
+    post(client, rec_url, action="start", allow_execution=True)
+    assert settle(client, rec_url)["status"] == "completed"
+    assert client.put(rec_url + "/archive").status_code in (200, 201)
+    assert client.get(rec_url + "/archive/status").status_code == 200
+    assert client.get(rec_url + "/archive").status_code == 200
+    cfg = settings()
+    monkeypatch.setitem(cfg.llm_profiles, "other", cfg.llm_profiles[cfg.llm_default_profile].model_copy(update={"model": "other-1"}))
+    r = client.patch(rec_url + "/ai-settings", params={"breaking": True}, json={"tasks": {"extraction": {"profile": "other"}}})
+    assert r.status_code == 200, r.text
+    for archive_url in (rec_url + "/archive/status", rec_url + "/archive"):
+        r = client.get(archive_url)
+        assert r.status_code == 409 and r.json()["code"] == "ai_settings_changed", (archive_url, r.text)
 
 
 def test_an_extraction_pass_of_a_check_is_not_resumed(study):
