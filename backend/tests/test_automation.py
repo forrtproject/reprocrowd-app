@@ -1516,3 +1516,30 @@ def test_breaking_edit_during_final_run_pauses_instead_of_completing(client, tmp
     assert state["status"] == "paused", state
     assert state["problem"]["code"] == "extraction_outdated", state["problem"]
     assert edited
+
+
+def test_extraction_automation_clears_stale_direct_extraction_failure(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root)
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    with pytest.raises(ApiError):
+        ws.extract_paper(root, profile="fail")
+    assert ws.paper(root).extraction.status == "failed"
+    ext_id = ws.paper(root).extraction.package_id
+
+    def ext_activity():
+        rows = client.get("/v1/packages").json()
+        return next(r for r in rows if r["id"] == ext_id)["activity"]
+
+    assert ext_activity()["extraction_status"] == "failed"
+    ext_url = f"/v1/packages/{ext_id}"
+    assert client.patch(ext_url + "/ai-settings", params={"breaking": True}, json={"tasks": {"extraction": {"profile": "scenario"}}}).status_code == 200
+    post(client, ext_url, action="start", mode="extraction")
+    state = settle(client, ext_url)
+    assert state["status"] == "completed", state
+    assert ws.paper(root).extraction.status == "completed"
+    act = ext_activity()
+    assert act["extraction_status"] is None and act["automation_status"] == "completed"

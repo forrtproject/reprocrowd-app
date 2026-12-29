@@ -402,6 +402,7 @@ class _Pass:
         return extraction_stage.Asking(self.state.options.llm_profile, self.state.options.llm_model, self.cancelled)
 
     def extraction_only(self) -> None:
+        extraction_stage.clear_progress(self.pkg)
         options = extraction_stage.Options(**self.state.options.model_dump(include=set(extraction_stage.Options.model_fields)))
         with self.phase_lock:
             try:
