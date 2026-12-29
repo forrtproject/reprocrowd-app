@@ -11,6 +11,7 @@ if `rc' == 0 {
     file open `complete' using `"`sentinel'"', write text replace
     file write `complete' "`nonce'" _n
     file close `complete'
+    set linesize 255
     display "__REPROCROWD_STATA_COMPLETE__ `nonce'"
 }
 exit `rc'

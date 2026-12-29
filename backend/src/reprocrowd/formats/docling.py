@@ -40,11 +40,20 @@ UNKNOWN_LABEL: Role = "paragraph"
 def _boxes(item: dict) -> list[Box] | None:
     out = []
     for p in item.get("prov") or []:
-        b = p.get("bbox") or {}
-        if (b.get("coord_origin") or "BOTTOMLEFT").upper() == "TOPLEFT":
-            out.append(Box(page=p["page_no"], x0=b["l"], y0=b["t"], x1=b["r"], y1=b["b"], origin="top"))
-        else:
-            out.append(Box(page=p["page_no"], x0=b["l"], y0=b["b"], x1=b["r"], y1=b["t"], origin="bottom"))
+        if not isinstance(p, dict):
+            continue
+        b = p.get("bbox")
+        page = p.get("page_no")
+        if not isinstance(b, dict) or not isinstance(page, int) or isinstance(page, bool) or page < 1:
+            continue
+        try:
+            l, t, r, bot = b["l"], b["t"], b["r"], b["b"]
+            if (b.get("coord_origin") or "BOTTOMLEFT").upper() == "TOPLEFT":
+                out.append(Box(page=page, x0=l, y0=t, x1=r, y1=bot, origin="top"))
+            else:
+                out.append(Box(page=page, x0=l, y0=bot, x1=r, y1=t, origin="bottom"))
+        except (KeyError, TypeError, ValueError):
+            continue
     return out or None
 
 
@@ -103,16 +112,24 @@ def _captions(doc: dict) -> tuple[dict[str, list[str]], set[str]]:
     return refs, taken
 
 
+_MAX_TABLE_ROWS = 5000
+_MAX_TABLE_COLS = 1000
+
+
 def _table_rows(item: dict) -> list[list[str]]:
     data = item.get("data") or {}
     if data.get("grid"):  # repeats a spanned cell in every slot it covers: keep its text in the top-left one only
         return [[clean(c.get("text", "")) if (c.get("start_row_offset_idx", i), c.get("start_col_offset_idx", j)) == (i, j) else ""
                  for j, c in enumerate(row)] for i, row in enumerate(data["grid"])]
     n_rows, n_cols = data.get("num_rows") or 0, data.get("num_cols") or 0
+    if not isinstance(n_rows, int) or not isinstance(n_cols, int) or n_rows < 0 or n_cols < 0:
+        raise ValueError("table dimensions must be non-negative integers")
+    if n_rows > _MAX_TABLE_ROWS or n_cols > _MAX_TABLE_COLS:
+        raise ValueError(f"table dimensions exceed limit ({n_rows}x{n_cols})")
     grid = [[""] * n_cols for _ in range(n_rows)]
     for c in data.get("table_cells") or []:
         r, k = c.get("start_row_offset_idx", 0), c.get("start_col_offset_idx", 0)
-        if r < n_rows and k < n_cols:
+        if isinstance(r, int) and isinstance(k, int) and 0 <= r < n_rows and 0 <= k < n_cols:
             grid[r][k] = clean(c.get("text", ""))
     return grid
 
@@ -121,14 +138,29 @@ def parse(path: Path) -> DocumentDraft:
     doc = json.loads(path.read_text(encoding="utf-8"))
 
     def resolve(ref: dict) -> dict | None:
+        if not isinstance(ref, dict):
+            return None
         ptr = ref.get("$ref") or ref.get("cref") or ""
+        if not isinstance(ptr, str) or not ptr.startswith("#/"):
+            return None
         parts = ptr.lstrip("#/").split("/")
         node: Any = doc
         for p in parts:
-            node = node[int(p)] if isinstance(node, list) else node.get(p)
+            if isinstance(node, list):
+                try:
+                    idx = int(p)
+                except ValueError:
+                    return None
+                if not 0 <= idx < len(node):
+                    return None
+                node = node[idx]
+            elif isinstance(node, dict):
+                node = node.get(p)
+            else:
+                return None
             if node is None:
                 return None
-        return node
+        return node if isinstance(node, dict) else None
 
     title: str | None = None
     sections: list[DraftSection] = [DraftSection(title="", level=1)]  # text before the first heading
@@ -143,11 +175,18 @@ def parse(path: Path) -> DocumentDraft:
         m = re.match(pattern, cap_text, re.I)
         return m.group(1) if m else default
 
+    seen: set[str] = set()
+
     def visit(item: dict | None):
         nonlocal title
         if item is None:
             return
-        collection = (item.get("self_ref") or "#/body").split("/")[1]
+        self_ref = item.get("self_ref")
+        if isinstance(self_ref, str) and self_ref:
+            if self_ref in seen:
+                return
+            seen.add(self_ref)
+        collection = (self_ref or "#/body").split("/")[1]
         sec = sections[-1]
         if collection == "texts":
             role = LABELS.get(item.get("label", ""), UNKNOWN_LABEL)

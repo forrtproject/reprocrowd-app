@@ -435,10 +435,30 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
                 origin = code_origin_of(_json_member(z, "evidence/execution.json"), track)
             except Refused:  # optional evidence: an unreadable one counts as not recorded, and the run is still copied
                 origin = None
+        paper_ev = _json_member(z, "evidence/paper.json") if "evidence/paper.json" in members else None
+        oc_doc = _json_member(z, "original_code.json") if original and "original_code.json" in members else None
         lic = _json_member(z, "licenses.json")
     if not isinstance(cmp, dict) or not isinstance(lic, dict):
         raise Refused("`comparison.json` and `licenses.json` must be JSON objects")
     s, st, rows, files = cmp.get("summary"), cmp.get("settings") or {}, cmp.get("rows"), lic.get("files")
+    if any(m.startswith("fulltext/") for m in members) or (
+        isinstance(files, list) and any(isinstance(f, dict) and f.get("kind") == "fulltext" and f.get("path") != "paper/annotated.pdf" for f in files)
+    ):
+        raise Refused("the ZIP includes article fulltext files that may not be redistributed")
+    has_pdf = "paper/annotated.pdf" in members
+    if has_pdf:
+        pdf_meta = paper_ev.get("pdf") if isinstance(paper_ev, dict) else None
+        if not (isinstance(paper_ev, dict) and paper_ev.get("access") == "open"
+                and isinstance(pdf_meta, dict) and pdf_meta.get("path") == "paper/annotated.pdf"):
+            raise Refused("the ZIP includes `paper/annotated.pdf` without open-access permission in `evidence/paper.json`")
+    has_inputs = any(m.startswith("inputs/") for m in members) or (
+        isinstance(files, list) and any(isinstance(f, dict) and f.get("kind") == "input" for f in files)
+    )
+    if original and has_inputs and isinstance(oc_doc, dict):
+        src_obj = oc_doc.get("source")
+        lic_obj = src_obj.get("license") if isinstance(src_obj, dict) else None
+        if isinstance(lic_obj, dict) and lic_obj.get("redistribution_allowed") in ("no", "restricted"):
+            raise Refused("the ZIP includes `inputs` although `original_code.json` forbids redistribution")
     rounding = st.get("rounding", "reported") if isinstance(st, dict) else None
     ok = (isinstance(s, dict) and all(type(v) is int for v in s.values()) and isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
           and isinstance(st, dict) and type(st.get("threshold", 0)) in (int, float)
