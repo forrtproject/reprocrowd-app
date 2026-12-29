@@ -320,6 +320,7 @@ class _Pass:
                 else:
                     self.recreation()
                 self.compare_figures()
+                self._check_shared_extraction()
             self.state.status, self.state.stage, self.state.job = "completed", "done", None
         except _Pause as p:
             self.state.status, self.state.problem = p.status, p.problem
@@ -364,9 +365,17 @@ class _Pass:
 
     # ----- shared steps -----
 
+    def _check_shared_extraction(self) -> None:
+        state = shared_extraction.state(self.pkg)
+        if state == "unavailable":
+            raise _pause("extraction_unavailable", shared_extraction.UNAVAILABLE, place="targets",
+                         hint="Restore or re-register the paper's extraction package, then resume.")
+        if state == "outdated":
+            raise _pause("extraction_outdated", shared_extraction.CHANGED, place="targets",
+                         hint="Resume to use the paper's extraction as it is now and go on from there.")
+
     def start_job(self, stage: Stage, launch: Callable[[], Job]) -> Job:
-        if (why := shared_extraction.changed(self.pkg)) is not None:
-            raise _pause("extraction_outdated", why, place="targets", hint="Resume to use the paper's extraction as it is now and go on from there.")
+        self._check_shared_extraction()
         with self.phase_lock:
             self.check_cancel()
             job = launch()
@@ -510,7 +519,7 @@ class _Pass:
     @property
     def shares_extraction(self) -> bool:
         """The targets, links and main claims are the paper's: this check takes them and searches for none itself."""
-        return shared_extraction.source_of(self.pkg) is not None
+        return shared_extraction.source_of(self.pkg) is not None or papers.missing_extraction(self.pkg)
 
     def shared_targets(self) -> list[Target]:
         """The targets of the paper's extraction as it is now, after extracting them if nobody has."""
@@ -758,6 +767,7 @@ class _Pass:
         self.original_figures()
         self.keep_main_claims()
         self.check_cancel()
+        self._check_shared_extraction()
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
                                     reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"),
@@ -1296,6 +1306,6 @@ PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
-    "extraction_outdated": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "extraction_outdated": "targets", "extraction_unavailable": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
     "blinding_leak": "codegen", "run_required": "run",
 }

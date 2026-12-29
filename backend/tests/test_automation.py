@@ -1470,3 +1470,49 @@ def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypa
     assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
     post(client, url, action="resume", allow_execution=True)
     assert settle(client, url)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("when", ["before_report", "after_report"])
+def test_breaking_edit_during_final_run_pauses_instead_of_completing(client, tmp_path, monkeypatch, when):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root)
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    ws.add_paper_input(root, FIXTURES / "data.csv")
+    ext_url = "/v1/packages/study-extraction"
+    rec_url = "/v1/packages/study-recreation"
+    real_write_report = automation.report.write_report
+    edited = False
+
+    def edit_extraction():
+        nonlocal edited
+        if edited:
+            return
+        edited = True
+        r = client.patch(ext_url + "/targets/T001", params={"breaking": True}, json={"description": "Changed during final run"})
+        assert r.status_code == 200, r.text
+
+    def patched_write_report(pkg, settings):
+        if when == "before_report":
+            edit_extraction()
+            raise AssertionError("report.write_report should not run after extraction became outdated")
+        out = real_write_report(pkg, settings)
+        edit_extraction()
+        return out
+
+    if when == "before_report":
+        real_report = automation._Pass.report
+
+        def patched_report(self, run_job):
+            edit_extraction()
+            return real_report(self, run_job)
+
+        monkeypatch.setattr(automation._Pass, "report", patched_report)
+    monkeypatch.setattr(automation.report, "write_report", patched_write_report)
+    post(client, rec_url, action="start", allow_execution=True)
+    state = settle(client, rec_url)
+    assert state["status"] == "paused", state
+    assert state["problem"]["code"] == "extraction_outdated", state["problem"]
+    assert edited
