@@ -557,6 +557,7 @@ class Before:
     repairs: bytes | None
     local: history.Guard | None = None
     violations: list[str] = field(default_factory=list)
+    restore_failed: bool = False
     rejected: list[str] = field(default_factory=list)
     proposed: list[str] = field(default_factory=list)
 
@@ -606,6 +607,7 @@ def _set_aside(pkg: Package, b: Before, rel: str) -> None:
 def _restore(pkg: Package, b: Before, rel: str, digest: str) -> None:
     """Put back a file as the backup made before the job has it; a violation if that isn't possible."""
     if not b.backup.restore(pkg, rel, digest):
+        b.restore_failed = True
         b.violations.append(f"{rel} could not be restored; restore it before anything else")
 
 
@@ -622,7 +624,9 @@ def _undo_manifest(pkg: Package, b: Before) -> Manifest:
 
 def _undo_tree(pkg: Package, b: Before, m: Manifest, tree: str) -> None:
     root = pkg.path(tree)
-    if root.is_symlink() or (root.exists() and not root.is_dir()):
+    if root.is_symlink() or root.is_junction():
+        _unlink_link(root)
+    elif root.exists() and not root.is_dir():
         root.unlink()
     before, after = b.trees[tree], _tree(root)
     registered, was = {r.path: r.hash for r in m.resources}, {r.path for r in b.manifest.resources}
@@ -643,7 +647,10 @@ def _undo_tree(pkg: Package, b: Before, m: Manifest, tree: str) -> None:
     for rel in wrong:
         if rel in before:
             if before[rel].startswith("link:"):
-                os.symlink(before[rel].removeprefix("link:"), pkg.path(f"{tree}/{rel}"))
+                dest = pkg.path(f"{tree}/{rel}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                _set_aside(pkg, b, f"{tree}/{rel}")
+                os.symlink(before[rel].removeprefix("link:"), dest)
             else:
                 _restore(pkg, b, f"{tree}/{rel}", before[rel])
 
@@ -1526,12 +1533,6 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
-        try:
-            return _finish(job)
-        finally:
-            before.backup.cleanup()
-
-    def _finish(job: Job) -> OriginalCodeAssistResult:
         if job.status == "succeeded":
             try:
                 with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:
@@ -1545,11 +1546,20 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None,
                   ai_ports=feedback.ai_ports if feedback else None, mapping_only=bool(feedback and feedback.mapping_only))
         except Exception as e:  # the result still says what was found until then
-            before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
-        if before.violations:
+            before.restore_failed = True
+            before.violations.insert(0, f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
+        if before.restore_failed:
+            try:
+                before.backup.preserve()
+            except OSError as e:
+                before.violations.insert(0, f"could not prepare backup for recovery: {e}")
             job.status = "failed"
-            job.error = "the agent made changes it may not make (undone): " + "; ".join(before.violations[:20])
-        files.sync(pkg)
+            job.error = f"restoration incomplete, backup at {before.backup.root}: " + "; ".join(before.violations[:20])
+        else:
+            if before.violations:
+                job.status = "failed"
+                job.error = "the agent made changes it may not make (undone): " + "; ".join(before.violations[:20])
+            files.sync(pkg)
         changed = snapshot.diff_trees(before.before_tree, snapshot.snapshot_tree(pkg.root))
         return OriginalCodeAssistResult(changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
                                         repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
@@ -1558,7 +1568,8 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
     def cleanup() -> None:
         if stage:
             staging.cleanup(stage)
-        before.backup.cleanup()
+        if not before.restore_failed:
+            before.backup.cleanup()
 
     with held:
         try:
