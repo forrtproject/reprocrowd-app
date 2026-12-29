@@ -1509,3 +1509,88 @@ def test_recreation_run_rejects_script_modified_during_dependencies(client, tmp_
     assert state["problem"]["place"] == "script", state
     assert run_calls == []
 
+
+def _setup_pending_link_package(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    read = passages.read
+
+    def returned_copy(cur, *args, **kwargs):
+        result = read(cur, *args, **kwargs)
+        if cur.spec.kind == "actions":
+            actions = result[0].items
+            actions[0].summary = excerpt
+            for action in actions:
+                action.kind = "analysis"
+                action.produces = []
+        return result
+
+    monkeypatch.setattr(passages, "read", returned_copy)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "actions")
+    assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
+    return url
+
+
+@pytest.mark.parametrize("stopper", ["cancel", "stop_all"])
+def test_deferred_action_linking_releases_package_lock_for_cancel_and_stop_all(client, tmp_path, monkeypatch, stopper):
+    url = _setup_pending_link_package(client, tmp_path, monkeypatch)
+    pkg = Registry().get("pkg")
+    entered = Event()
+
+    def slow_llm_run(p, task, prompt, *, cancel=None, **kw):
+        if "Match each reproduction target" not in prompt:
+            raise AssertionError(f"unexpected llm.run call before linking: {prompt[:80]!r}")
+        entered.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                raise ApiError(409, "llm_call_cancelled", "Cancelled.")
+            time.sleep(0.01)
+        raise AssertionError("linking LLM call did not observe cancellation promptly")
+
+    monkeypatch.setattr(automation.curation.llm, "run", slow_llm_run)
+    post(client, url, action="resume", allow_execution=True)
+    assert entered.wait(timeout=5.0), "deferred action linking never reached llm.run"
+
+    t0 = time.monotonic()
+    try:
+        if stopper == "cancel":
+            automation.cancel(pkg)
+        else:
+            automation.stop_all()
+        elapsed = time.monotonic() - t0
+    finally:
+        if stopper == "stop_all":
+            automation.start_accepting()
+
+    assert elapsed < 0.5, f"{stopper} was blocked for {elapsed:.3f}s"
+    state = settle(client, url)
+    assert state["status"] == ("cancelled" if stopper == "cancel" else "interrupted"), state
+    run, = runs(client, url, "actions")
+    assert run["request"].get("pending_link") is True
+    assert all(entry["base"]["produces"] == [] for entry in run["entries"])
+
+
+def test_deferred_action_linking_refuses_concurrent_curation_change(client, tmp_path, monkeypatch):
+    url = _setup_pending_link_package(client, tmp_path, monkeypatch)
+    pkg = Registry().get("pkg")
+    cur = automation.curation.Curation(pkg, "actions")
+
+    def mutating_llm_run(p, task, prompt, *, cancel=None, **kw):
+        assert "Match each reproduction target" in prompt
+        # Simulate a user editing an action while the linking call runs outside pkg.locked().
+        automation.curation.Curation(p, "actions").patch("A01", {"summary": "Edited while linking"})
+        raise ValueError("force fallback to verify token check runs even without valid JSON")
+
+    monkeypatch.setattr(automation.curation.llm, "run", mutating_llm_run)
+    with pytest.raises(ApiError) as exc_info:
+        cur.finish_pending_action_links(profile=None, model=None, cancel=Event(), preflight=False)
+    assert exc_info.value.code == "curation_changed"
+    run, = runs(client, url, "actions")
+    assert run["request"].get("pending_link") is True
+    assert all(entry["base"]["produces"] == [] for entry in run["entries"])

@@ -549,18 +549,25 @@ class _Pass:
         elif warning := extraction_stage.kept_targets_warning(cur, recipe):
             self.state.warnings.append(warning)
         if kind == "actions":
-            # Hold the package lock across reading effective items, checking copied wording, and
-            # completing any pending link so a concurrent edit cannot slip in between scan and link.
-            with self.pkg.locked():
-                items = self._require_items(cur, kind, fresh=fresh)
-                has_pending = any(not r.disabled and r.request.get("pending_link") for r in cur.load().llm_runs)
+            # Hold phase_lock across the deferred linking call so stop_all() waits for it,
+            # while releasing pkg.locked() before the LLM call so cancel()/stop_all() are not blocked.
+            with self.phase_lock:
+                with self.pkg.locked():
+                    items = self._require_items(cur, kind, fresh=fresh)
+                    has_pending = any(not r.disabled and r.request.get("pending_link") for r in cur.load().llm_runs)
+                    if has_pending:
+                        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+                        paper_export.require_workflow_text(self.pkg, targets=targets, actions=items)
+                        link_token = cur.link_consistency_token()
+                    else:
+                        paper_export.require_workflow_text(self.pkg, actions=items)
+                        link_token = None
                 if has_pending:
-                    targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
-                    paper_export.require_workflow_text(self.pkg, targets=targets, actions=items)
+                    self.check_cancel()
                     cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
-                                                    cancel=self.cancelled, preflight=False)
-                else:
-                    paper_export.require_workflow_text(self.pkg, actions=items)
+                                                    cancel=self.cancelled, preflight=False, expected_token=link_token)
+                    with self.pkg.locked():
+                        items = [a for a, _ in cur.effective()]
             return items
         items = self._require_items(cur, kind, fresh=fresh)
         if kind == "targets" and self.state.track != "original_code":
@@ -1298,5 +1305,5 @@ PLACES: dict[str, Place] = {
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
     "extraction_outdated": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
-    "blinding_leak": "codegen", "run_required": "run",
+    "blinding_leak": "codegen", "run_required": "run", "curation_changed": "actions",
 }
