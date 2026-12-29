@@ -35,6 +35,34 @@ def test_multipart_uploads(client, pkg):
     assert client.get(P + "/validation").json()["valid"]
 
 
+def test_local_fulltext_cleans_up_partial_copy(pkg, monkeypatch):
+    from reprocrowd import fulltexts
+    from reprocrowd.package import Registry
+
+    def fail(src, dest):
+        dest.write_bytes(b"partial")
+        raise OSError("copy failed")
+
+    package = Registry().get(pkg)
+    monkeypatch.setattr(fulltexts.shutil, "copyfile", fail)
+    with pytest.raises(OSError, match="copy failed"):
+        fulltexts.add_local(package, str(FIXTURES / "paper.pdf"))
+    assert not list(package.path("fulltext").glob(".incoming-*"))
+
+
+def test_local_fulltext_enforces_upload_limit(client, pkg, monkeypatch, tmp_path):
+    from reprocrowd.config import settings
+
+    monkeypatch.setattr(settings(), "max_upload_mb", 1)
+    source = tmp_path / "large.pdf"
+    with source.open("wb") as stream:
+        stream.truncate(2**20 + 1)
+    url = f"/v1/packages/{pkg}/fulltexts"
+    problem(client.post(url, json={"path": str(source)}), 413, "upload_too_large")
+    assert client.get(url).json() == []
+    assert not list((tmp_path / "pkg/fulltext").glob(".incoming-*"))
+
+
 def _zip_bytes() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
