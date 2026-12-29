@@ -6,7 +6,7 @@
 //   looks things up below its own body, never in the document.
 // - The sidebar outline mirrors the stage states and follows the scroll position.
 // - Forms and questions open in the page (panel.ts); only the warnings before an edit are pop-ups (confirmPureAiEdit).
-import { isBackendDown, type Info, type Pkg } from "../api";
+import { ApiError, isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
 import { INLINE, keepPanels, pressed, selectorOf } from "../panel";
 import { confirmVoidPureAi, PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
@@ -14,7 +14,7 @@ import { confirmExtractionChange } from "../shared-extraction";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
-import type { AiSettings, AutomationState, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
+import type { AiSettings, AutomationState, DescriptiveView, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
 import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
@@ -42,6 +42,7 @@ export type ViewKind = "workflow" | "assessment" | "extraction";
 export interface StageReceiptFacts {
   originalCode: boolean;
   extractionOnly: boolean;
+  assessmentOnly?: boolean;
   inputCount: number;
   targets?: number;
   /** The check hasn't used the paper's targets yet, or they changed since it did. */
@@ -52,6 +53,13 @@ export interface StageReceiptFacts {
   runStatus?: Job["status"];
   codegenStatus?: Job["status"];
   assistStatus?: Job["status"];
+}
+
+/** Pure helper: stage progress state for a descriptive-only assessment view. */
+export function descriptiveStageState(view: { stale?: boolean; descriptive?: unknown } | "invalid" | undefined): StepState {
+  if (view === "invalid" || view?.stale) return "outdated";
+  if (view?.descriptive && !view.stale) return "done";
+  return "todo";
 }
 
 /** Pure helper: map step-states StepState to the sidebar outline icon state. */
@@ -70,6 +78,11 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
   if (f.extractionOnly) {
     if (index === 0) return f.inputCount ? `${f.inputCount} input file${f.inputCount === 1 ? "" : "s"}` : "Paper text & inputs";
     return f.targets !== undefined ? `${f.targets} target${f.targets === 1 ? "" : "s"} extracted` : "Not started";
+  }
+  if (f.assessmentOnly) {
+    if (st === "done") return "Assessment ready";
+    if (st === "outdated") return "Out of date";
+    return "Not started";
   }
   switch (index) {
     case 0:
@@ -453,7 +466,7 @@ export class Wizard {
         ? [(w) => Object.assign(new InputsStep(w), { title: "Paper & Text" }), (w) => Object.assign(new CurationStep(w, "targets"), { title: "Extraction" })]
         : [(w) => new InputsStep(w), (w) => new CurationStep(w, "targets"), (w) => new CurationStep(w, "actions"), (w) => (this.originalCode ? new OriginalCodeStep(w) : new ScriptStep(w)),
           (w) => (this.originalCode ? new LookupMappingsStep(w, this.stages[3].part as OriginalCodeStep) : new CodegenStep(w)), (w) => new RunStep(w), (w) => new ReportStep(w)];
-    this.facts = { ...this.facts, originalCode: this.originalCode, extractionOnly };
+    this.facts = { ...this.facts, originalCode: this.originalCode, extractionOnly, assessmentOnly: assessment };
     this.stages = [];
     const h = this.app.inPaper ? "h3" : "h2";
     this.stagesRoot.innerHTML = make.map((_, k) => `<section class="nb-stage" id="${this.stageId(k)}" data-stage="${k}" aria-labelledby="${this.stageId(k)}-title">
@@ -626,13 +639,14 @@ export class Wizard {
 
   /** What each stage shows, as a text to compare: when it changes behind a stage's back (Full AI, the command line), the
    * stage is drawn again. */
-  private signatures(resources: ManifestResource[], jobs: Job[], targets: unknown, actions: unknown, shared?: SharedExtraction): string[] {
+  private signatures(resources: ManifestResource[], jobs: Job[], targets: unknown, actions: unknown, shared?: SharedExtraction, descView?: DescriptiveView | "invalid"): string[] {
     const files = (...kinds: string[]) => resources.filter((r) => kinds.includes(r.reprocrowd?.kind ?? "")).map((r) => [r.path, r.hash]);
     const last = (...types: Job["type"][]) => jobs.filter((j) => types.includes(j.type)).map((j) => [j.id, j.status]);
     const inputs = files("input");
     const all = [resources.map((r) => [r.path, r.hash]), jobs.map((j) => [j.id, j.status]), targets];
     const code = files("script", "code");
-    const parts: unknown[] = this.extractionOnly ? [[], [targets, resources.length]] : this.assessmentOnly ? [all] : [
+    const descSig = descView === "invalid" ? "invalid" : descView ? [!!descView.descriptive, !!descView.stale, descView.stale_reason] : null;
+    const parts: unknown[] = this.extractionOnly ? [[], [targets, resources.length]] : this.assessmentOnly ? [[all, descSig]] : [
       inputs, [targets, shared?.use, shared?.target_count], [targets, actions, inputs], [targets, actions, inputs, code, last("original_code_assist")],
       [targets, code, last("codegen", "original_code_assist")], [targets, actions, code, last("run", "codegen", "original_code_assist"), all], all];
     return parts.map((p) => JSON.stringify(p));
@@ -661,7 +675,7 @@ export class Wizard {
     clearTimeout(this.statesTimer);
     let running = false;
     try {
-      const [manifest, jobs, targetList, actionList, auto, prov, shared, ai] = await Promise.all([
+      const [manifest, jobs, targetList, actionList, auto, prov, shared, descView, ai] = await Promise.all([
         this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
         this.app.pkg.get<Job[]>("/jobs"),
         this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
@@ -669,6 +683,9 @@ export class Wizard {
         this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
         this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
         this.extractionOnly || this.assessmentOnly ? undefined : this.app.pkg.sharedExtraction().catch(() => undefined),
+        this.assessmentOnly
+          ? this.app.pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? ("invalid" as const) : undefined))
+          : undefined,
         this.app.refreshAi(),
       ]);
       const saves = await this.app.pkg.saves(); // after the rest, so that a save in between counts
@@ -695,6 +712,7 @@ export class Wizard {
       this.facts = {
         originalCode: this.originalCode,
         extractionOnly: this.extractionOnly,
+        assessmentOnly: this.assessmentOnly,
         inputCount: resources.filter((r) => r.kind === "input").length,
         targets,
         sharedUse: shared?.use,
@@ -711,7 +729,7 @@ export class Wizard {
           autoState ?? (targets === undefined ? undefined : targets > 0 ? "done" : "todo"),
         ]
         : this.assessmentOnly
-          ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
+          ? [descriptiveStageState(descView)]
           : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
       if (!this.assessmentOnly) {
         this.states = withAiSettings(this.states, ai, this.extractionOnly ? "extraction" : this.originalCode ? "computational" : "recreation", !shared?.extraction);
@@ -732,7 +750,7 @@ export class Wizard {
         this.pendingFrom = Infinity;
         if (!this.assessmentOnly) reload.add(this.autoHost);
       }
-      this.signatures(manifest.resources ?? [], jobs, targetList, actionList, shared).forEach((sig, k) => {
+      this.signatures(manifest.resources ?? [], jobs, targetList, actionList, shared, descView).forEach((sig, k) => {
         const s = this.stages[k];
         const stale = s.seen !== undefined ? s.seen !== sig : s.saves !== saves;
         if (s.loaded) s.seen = sig;

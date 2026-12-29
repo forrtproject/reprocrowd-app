@@ -81,6 +81,50 @@ const STATUS: Record<AutomationState["status"], [string, string]> = {
   failed: ["failed", "bad"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "need"],
 };
 
+/** Build the /automation POST body; binds resume requests to the reviewed pass identity and timestamp. */
+export function buildAutomationRequest(opts: {
+  action: AutomationRequest["action"];
+  allow: boolean;
+  state: AutomationState | null;
+  mode: AutomationMode;
+  extractionOnly: boolean;
+  originalCode: boolean;
+  template: string;
+  scriptTemplate: string | null;
+  targetsRecipe: string;
+  actionsRecipe: string;
+  selectPassages: boolean;
+  linkSameResults: boolean;
+  findStepSettings: boolean;
+  findMainClaims: boolean;
+  compareFigures: boolean;
+  maxRevisions: number;
+  extraction: string | null;
+}): AutomationRequest {
+  const problem = opts.state?.problem?.code;
+  const replaceSource = opts.action === "start" || problem === "source_missing" || problem === "source_ambiguous";
+  return {
+    action: opts.action,
+    ...(opts.action === "start" ? {
+      mode: opts.extractionOnly ? "extraction" : opts.mode,
+      ...(!opts.extractionOnly ? { template: (!opts.scriptTemplate && opts.template) || undefined } : {}),
+      targets_recipe: opts.targetsRecipe || null,
+      ...(!opts.originalCode && !opts.extractionOnly && opts.actionsRecipe ? { actions_recipe: opts.actionsRecipe } : {}),
+      select_passages: opts.selectPassages,
+      link_same_results: opts.linkSameResults,
+      ...(!opts.extractionOnly ? { find_step_settings: opts.findStepSettings } : {}),
+      find_main_claims: opts.findMainClaims,
+      ...(!opts.extractionOnly ? { compare_figures: opts.compareFigures } : {}),
+    } : opts.state ? {
+      expected_started_at: opts.state.started_at,
+      expected_updated_at: opts.state.updated_at,
+    } : {}),
+    allow_execution: opts.extractionOnly ? false : opts.allow,
+    ...(opts.action === "start" && !opts.originalCode && !opts.extractionOnly ? { max_revisions: opts.maxRevisions } : {}),
+    ...(replaceSource ? { extraction: opts.extraction || null } : {}),
+  };
+}
+
 export class AutomationPanel implements Step {
   title = "Full AI";
   state: AutomationState | null = null;
@@ -225,24 +269,25 @@ export class AutomationPanel implements Step {
 
   /** It names no profiles: the backend uses the reproduction's AI settings. */
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
-    const problem = this.state?.problem?.code;
-    const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
-    const extractionOnly = !!this.w.extractionOnly;
-    return {
-      action, ...(action === "start" ? {
-        mode: extractionOnly ? "extraction" : this.mode,
-        ...(!extractionOnly ? { template: (!this.scriptTemplate && this.template) || undefined } : {}),
-        targets_recipe: this.targetsRecipe || null,
-        ...(!this.w.originalCode && !extractionOnly && this.actionsRecipe ? { actions_recipe: this.actionsRecipe } : {}),
-        select_passages: this.selectPassages,
-        link_same_results: this.linkSameResults,
-        ...(!extractionOnly ? { find_step_settings: this.findStepSettings } : {}),
-        find_main_claims: this.findMainClaims,
-        ...(!extractionOnly ? { compare_figures: this.compareFigures } : {}),
-      } : {}), allow_execution: extractionOnly ? false : allow,
-      ...(action === "start" && !this.w.originalCode && !extractionOnly ? { max_revisions: this.maxRevisions } : {}),
-      ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
-    };
+    return buildAutomationRequest({
+      action,
+      allow,
+      state: this.state,
+      mode: this.mode,
+      extractionOnly: !!this.w.extractionOnly,
+      originalCode: !!this.w.originalCode,
+      template: this.template,
+      scriptTemplate: this.scriptTemplate,
+      targetsRecipe: this.targetsRecipe,
+      actionsRecipe: this.actionsRecipe,
+      selectPassages: this.selectPassages,
+      linkSameResults: this.linkSameResults,
+      findStepSettings: this.findStepSettings,
+      findMainClaims: this.findMainClaims,
+      compareFigures: this.compareFigures,
+      maxRevisions: this.maxRevisions,
+      extraction: this.w.app.jats(),
+    });
   }
 
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */

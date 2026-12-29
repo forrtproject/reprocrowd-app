@@ -207,18 +207,37 @@ class Curation:
                     return updated
         raise not_found("target bundle", bid)
 
+    def link_consistency_token(self) -> tuple[str | None, str | None, str]:
+        """Digest of the inputs read by deferred action-to-target linking; call under ``pkg.locked()``."""
+        from . import same_results
+
+        def digest(rel: str) -> str | None:
+            p = self.pkg.path(rel)
+            return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+
+        return (digest("targets.json"), digest(self.rel), canonical_sha256(same_results.number_groups(self.pkg)))
+
     def finish_pending_action_links(self, *, profile: str | None, model: str | None, cancel: Event,
-                                    preflight: bool = True) -> None:
-        """Complete the links of a concurrent extraction that was paused for a wording edit."""
+                                    preflight: bool = True, expected_token: tuple[str | None, str | None, str] | None = None) -> None:
+        """Complete the links of a concurrent extraction that was paused for a wording edit.
+        Releases the package lock during model calls so cancellation and shutdown proceed promptly."""
+        pending_runs: list[tuple[str, str, str, list[Action], extract.Extracted]] = []
         with self.pkg.locked():
+            if cancel.is_set():
+                raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
+            token = self.link_consistency_token()
+            if expected_token is not None and token != expected_token:
+                raise conflict("curation_changed", "The targets or actions changed while linking; resume to link against the current wording.")
             saved = self.load()
             targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+            all_actions: list[Action] = []
             for run in saved.llm_runs:
                 if run.disabled or not run.request.get("pending_link"):
                     continue
                 source = run.request["extraction"]
                 actions = [Action.model_validate(entry.base.model_dump() | (entry.edit or {}))
                            for entry in run.entries if not entry.disabled]
+                all_actions.extend(actions)
                 candidates = []
                 for action in actions:
                     item = ActionFlatLlmItem.model_construct(kind=action.kind, summary=action.summary,
@@ -226,16 +245,39 @@ class Curation:
                     candidates.append(extract.Candidate({}, item))
                 recipe = self.recipe(run.call.recipe.name if run.call.recipe else None)
                 pending = extract.Extracted(recipe=recipe, call=run.call, answer=None, candidates=candidates)
-                result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model,
-                                                 cancel=cancel, preflight=preflight)
-                if cancel.is_set():
-                    raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
-                links = {action.id: candidate.item.produces for action, candidate in zip(actions, result.candidates)}
+                pending_runs.append((run.id, run.call.id, source, actions, pending))
+            if not pending_runs:
+                return
+            if preflight:
+                paper_export.require_workflow_text(self.pkg, targets=targets, actions=all_actions)
+
+        # Call the model outside pkg.locked() so cancel()/stop_all() are never blocked.
+        computed: list[tuple[str, str, dict[str, list[str]]]] = []
+        for run_id, call_id, source, actions, pending in pending_runs:
+            result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model,
+                                             cancel=cancel, preflight=False)
+            if cancel.is_set():
+                raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
+            links = {action.id: candidate.item.produces for action, candidate in zip(actions, result.candidates)}
+            computed.append((run_id, call_id, links))
+
+        # Re-acquire pkg.locked(), verify neither cancel nor curation changed, then commit.
+        with self.pkg.locked():
+            if cancel.is_set():
+                raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
+            if self.link_consistency_token() != token:
+                raise conflict("curation_changed", "The targets or actions changed while linking; resume to link against the current wording.")
+            saved = self.load()
+            by_id = {run.id: run for run in saved.llm_runs}
+            for run_id, call_id, links in computed:
+                run = by_id.get(run_id)
+                if run is None or run.disabled or not run.request.get("pending_link"):
+                    raise conflict("curation_changed", "The targets or actions changed while linking; resume to link against the current wording.")
                 for entry in run.entries:
                     if entry.base.id in links and "produces" not in (entry.edit or {}):
                         entry.base.produces = links[entry.base.id]
                 del run.request["pending_link"]
-                with history.actor_context("model", llm_call_id=run.call.id):
+                with history.actor_context("model", llm_call_id=call_id):
                     self._save(saved)
 
     def _all_ids(self, f) -> set[str]:

@@ -929,3 +929,45 @@ def test_work_search_sends_only_the_title_and_year(client):
     assert [w["doi"] for w in r] == ["10.1/y", "10.1/x"]  # works without a DOI are left out
     assert seen[0]["search"] == "A Test Paper on things" and seen[0]["filter"] == "publication_year:2019"
     assert "Roe" not in str(seen[0])
+
+
+@respx.mock
+def test_delayed_refresh_does_not_regress_published_or_discarded(client, pkg):
+    """Finding 15: a delayed draft response must not overwrite a deposit that became published or discarded."""
+    from reprocrowd import zenodo
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    z = mock_zenodo(Z, 101)
+    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME, "publish": False}).json()
+    p = Registry().get(pkg)
+
+    def stale_draft_after_publish(request):
+        with p.edit() as m:
+            cur = next(x for x in m.reprocrowd.deposits if x.id == d["id"])
+            cur.status = "published"
+            cur.url = f"{Z}/records/101"
+            cur.doi = "10.5281/zenodo.101"
+        return httpx.Response(200, json=draft(101))
+
+    z["get"].mock(side_effect=stale_draft_after_publish)
+    out = zenodo.refresh(p, d["id"], "t")
+    assert out.status == "published" and out.url == f"{Z}/records/101" and out.doi == "10.5281/zenodo.101"
+
+    # Reset to draft, then discard concurrently while a draft response is in flight.
+    with p.edit() as m:
+        cur = next(x for x in m.reprocrowd.deposits if x.id == d["id"])
+        cur.status = "draft"
+        cur.url = f"{Z}/deposit/101"
+
+    def stale_draft_after_discard(request):
+        with p.edit() as m:
+            cur = next(x for x in m.reprocrowd.deposits if x.id == d["id"])
+            cur.status = "discarded"
+        return httpx.Response(200, json=draft(101))
+
+    z["get"].mock(side_effect=stale_draft_after_discard)
+    out2 = zenodo.refresh(p, d["id"], "t")
+    assert out2.status == "discarded"

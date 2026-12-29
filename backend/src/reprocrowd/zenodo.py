@@ -846,13 +846,34 @@ def refresh(pkg: Package, dep_id: str, token: str | None) -> ZenodoDeposit:
         return d
     url = _server_of(d)
     r = _request("GET", f"{url}/api/deposit/depositions/{d.deposition_id}", _token(token), ok=(200, 404, 410), timeout=15)
-    if r.status_code in (404, 410):
-        return _update(pkg, dep_id, status="gone")
-    dep = _body(r)
-    page, doi = _links(url, dep)
-    if dep.get("submitted"):
-        return _update(pkg, dep_id, status="published", url=page, doi=doi or d.doi, published_at=d.published_at or now())
-    return _update(pkg, dep_id, url=page, doi=doi or d.doi)
+    dep: dict[str, Any] = {}
+    page = ""
+    doi: str | None = None
+    if r.status_code not in (404, 410):
+        dep = _body(r)
+        page, doi = _links(url, dep)
+    with pkg.edit() as m:
+        cur = next((x for x in m.reprocrowd.deposits if x.id == dep_id), None)
+        if cur is None:
+            raise not_found("deposit", dep_id)
+        if cur.status in ("discarded", "gone"):
+            return cur
+        if r.status_code in (404, 410):
+            cur.status = "gone"
+            cur.checked_at = now()
+            return cur
+        if dep.get("submitted"):
+            cur.status = "published"
+            cur.url = page
+            cur.doi = doi or cur.doi
+            cur.published_at = cur.published_at or now()
+            cur.checked_at = now()
+            return cur
+        if cur.status == "draft":
+            cur.url = page
+            cur.doi = doi or cur.doi
+            cur.checked_at = now()
+        return cur
 
 
 def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoCreator | None = None) -> ZenodoDeposit:

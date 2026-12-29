@@ -1127,7 +1127,7 @@ def shared_extraction_status(pkg: Pkg):
           summary="Bring a check up to date with the paper's extraction",
           description="Replaces the check's targets, links and main claims by the extraction's as they are now, and records which. What the check "
                       "made from an earlier version is kept, and is out of date until it is made again. Null if there is nothing to take.",
-          responses=errors("automation_running", "job_running", "targets_empty", "in_use", "name_taken", "extraction_replaced",
+          responses=errors("extraction_unavailable", "automation_running", "job_running", "targets_empty", "in_use", "name_taken", "extraction_replaced",
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def use_extraction(pkg: Pkg):
     return shared_extraction.use(pkg, update=True)
@@ -1487,7 +1487,8 @@ def running_jobs(page: Paged):
                      "Clients ask before they stop or restart the service, which ends all of it as `interrupted`.")
 def running_work(page: Paged):
     ids = {p.root.resolve(): p.id for p in Registry().list()}
-    return page([M.RunningWork(package=pid, kind=kind) for root, kind in lifecycle.running() if (pid := ids.get(root.resolve()))])
+    return page([M.RunningWork(package=ids.get(root.resolve()) or f"(unregistered) {root.name}", kind=kind)
+                 for root, kind in lifecycle.running()])
 
 
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
@@ -1609,7 +1610,7 @@ def get_automation(pkg: Pkg):
                       "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
                       "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
-          responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
+          responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stale", "automation_stopping", "job_running", "unknown_template"))
 def post_automation(pkg: ExtractionPkg, body: automation.AutomationRequest, breaking: Breaking = False):
     return automation.submit(pkg, body, breaking=breaking)
 
@@ -1953,7 +1954,7 @@ def delete_descriptive(pkg: Pkg):
                      "analysis again first; the earlier ZIP is left as it was. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "checks_busy", "run_stale", "extraction_replaced",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "checks_busy", "run_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
                      "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
@@ -1968,10 +1969,11 @@ def put_archive(pkg: Pkg, response: Response):
          description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
                      "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`), "
                      "and analysis code or inputs changed since the latest run (`run_stale`).",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
+    shared_extraction.require_current(pkg)  # outside pkg.locked(): reads the paper's extraction package
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
-        path = report.require_archive_matches(pkg)
+        path = report.require_archive_matches(pkg, _shared_checked=True)
         f = path.open("rb")
 
     def chunks():
@@ -2044,10 +2046,11 @@ def import_extraction(
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "extraction_unavailable", "ai_settings_changed", "report_stale", "checks_busy", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
+    shared_extraction.require_current(pkg)  # outside pkg.locked(): reads the paper's extraction package
     with pkg.locked():
-        report.require_archive_matches(pkg)
+        report.require_archive_matches(pkg, _shared_checked=True)
         return pkg.load().reprocrowd.archive
 
 

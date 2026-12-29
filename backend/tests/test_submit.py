@@ -135,3 +135,31 @@ def test_database_lookup(client):
     respx.get("http://db.test/api/packages").mock(return_value=httpx.Response(200, json={"packages": [{"id": "p1", "doi": "10.1/x"}]}))
     assert client.get("/v1/database/packages", params={"doi": "10.1/x"}).json() == [{"id": "p1", "doi": "10.1/x"}]
     assert client.get("/v1/database").json() == {"url": "http://db.test", "configured": True, "reachable": True, "error": None}
+
+
+@respx.mock
+def test_delayed_refresh_does_not_regress_submitted(client, pkg):
+    """Finding 15: a delayed 'pending' response must not overwrite a submission that already moved to 'submitted'."""
+    from reprocrowd import database
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready(client, pkg)
+    as_retrieved(client, pkg)
+    respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json=UPLOAD))
+    sub = client.post(P + "/submissions", json={"note": "delayed"}).json()
+    p = Registry().get(pkg)
+
+    def stale_pending(request):
+        with p.edit() as m:
+            s = next(x for x in m.reprocrowd.submissions if x.id == sub["id"])
+            s.status = "submitted"
+            s.package_url = "http://db.test/packages/p42"
+        return httpx.Response(200, json={"status": "pending", "package": None})
+
+    respx.get("http://db.test/api/uploads/up1").mock(side_effect=stale_pending)
+    out = database.refresh(p, sub["id"])
+    assert out.status == "submitted" and out.package_url == "http://db.test/packages/p42"
+    stored = next(x for x in p.load().reprocrowd.submissions if x.id == sub["id"])
+    assert stored.status == "submitted" and stored.package_url == "http://db.test/packages/p42"

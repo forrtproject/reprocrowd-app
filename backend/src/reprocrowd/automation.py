@@ -58,6 +58,14 @@ class AutomationRequest(AutomationOptions):
     mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review; extraction: save a paper snapshot")
     allow_execution: bool = Field(default=False, description="consent to install missing packages outside the sandbox and run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
+    expected_started_at: datetime | None = Field(default=None, description="resume only: refuse with automation_stale if the current pass has a different started_at")
+    expected_updated_at: datetime | None = Field(default=None, description="resume only: refuse with automation_stale if the pass record changed since it was reviewed")
+
+
+def _same_instant(a: datetime, b: datetime) -> bool:
+    if (a.tzinfo is None) != (b.tzinfo is None):
+        return False
+    return a.astimezone(timezone.utc) == b.astimezone(timezone.utc) if a.tzinfo is not None else a == b
 
 
 class _Pause(Exception):
@@ -174,6 +182,13 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
     if req.action == "resume" and (previous is None or previous.status == "completed"):
         raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled run to resume",
                        {"automation": _dump(previous)})
+    if req.action == "resume":
+        if req.expected_started_at is not None and not _same_instant(previous.started_at, req.expected_started_at):
+            raise conflict("automation_stale", "The workflow pass changed since you reviewed it. Check its current state before resuming.",
+                           {"automation": _dump(previous)})
+        if req.expected_updated_at is not None and not _same_instant(previous.updated_at, req.expected_updated_at):
+            raise conflict("automation_stale", "The workflow state or options changed since you reviewed it. Check its current state before resuming.",
+                           {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
     if (req.mode if req.action == "start" else previous.mode) == "extraction":
         shared_extraction.refuse_own(pkg)
@@ -220,18 +235,24 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, bre
     return initial
 
 
-def cancel(pkg: Package) -> AutomationState | None:
+def cancel(pkg: Package, *, expected_started_at: datetime | None = None) -> AutomationState | None:
     """Ask a live pass to stop. A pass that has just finished keeps its record."""
     # The extraction checks this event under the same lock before saving curation.
     with pkg.locked(), _lock:
         p = _passes.get(_key(pkg))
         if p is not None:
+            if expected_started_at is not None and not _same_instant(p.state.started_at, expected_started_at):
+                return p.state.model_copy(deep=True)
             p.cancelled.set()
             state = p.state
             state.cancel_requested = True
             _save(pkg, state)
             return state.model_copy(deep=True)
     if _elsewhere(pkg):
+        if expected_started_at is not None:
+            current = _load(pkg)
+            if current is not None and not _same_instant(current.started_at, expected_started_at):
+                return current
         raise conflict("automation_elsewhere", f"{_pass_name(_load(pkg))} is in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 
@@ -320,6 +341,7 @@ class _Pass:
                 else:
                     self.recreation()
                 self.compare_figures()
+                self._check_shared_extraction()
             self.state.status, self.state.stage, self.state.job = "completed", "done", None
         except _Pause as p:
             self.state.status, self.state.problem = p.status, p.problem
@@ -364,9 +386,17 @@ class _Pass:
 
     # ----- shared steps -----
 
+    def _check_shared_extraction(self) -> None:
+        state = shared_extraction.state(self.pkg)
+        if state == "unavailable":
+            raise _pause("extraction_unavailable", shared_extraction.UNAVAILABLE, place="targets",
+                         hint="Restore or re-register the paper's extraction package, then resume.")
+        if state == "outdated":
+            raise _pause("extraction_outdated", shared_extraction.CHANGED, place="targets",
+                         hint="Resume to use the paper's extraction as it is now and go on from there.")
+
     def start_job(self, stage: Stage, launch: Callable[[], Job]) -> Job:
-        if (why := shared_extraction.changed(self.pkg)) is not None:
-            raise _pause("extraction_outdated", why, place="targets", hint="Resume to use the paper's extraction as it is now and go on from there.")
+        self._check_shared_extraction()
         with self.phase_lock:
             self.check_cancel()
             job = launch()
@@ -393,6 +423,7 @@ class _Pass:
         return extraction_stage.Asking(self.state.options.llm_profile, self.state.options.llm_model, self.cancelled)
 
     def extraction_only(self) -> None:
+        extraction_stage.clear_progress(self.pkg)
         options = extraction_stage.Options(**self.state.options.model_dump(include=set(extraction_stage.Options.model_fields)))
         with self.phase_lock:
             try:
@@ -510,7 +541,7 @@ class _Pass:
     @property
     def shares_extraction(self) -> bool:
         """The targets, links and main claims are the paper's: this check takes them and searches for none itself."""
-        return shared_extraction.source_of(self.pkg) is not None
+        return shared_extraction.source_of(self.pkg) is not None or papers.missing_extraction(self.pkg)
 
     def shared_targets(self) -> list[Target]:
         """The targets of the paper's extraction as it is now, after extracting them if nobody has."""
@@ -549,18 +580,25 @@ class _Pass:
         elif warning := extraction_stage.kept_targets_warning(cur, recipe):
             self.state.warnings.append(warning)
         if kind == "actions":
-            # Hold the package lock across reading effective items, checking copied wording, and
-            # completing any pending link so a concurrent edit cannot slip in between scan and link.
-            with self.pkg.locked():
-                items = self._require_items(cur, kind, fresh=fresh)
-                has_pending = any(not r.disabled and r.request.get("pending_link") for r in cur.load().llm_runs)
+            # Hold phase_lock across the deferred linking call so stop_all() waits for it,
+            # while releasing pkg.locked() before the LLM call so cancel()/stop_all() are not blocked.
+            with self.phase_lock:
+                with self.pkg.locked():
+                    items = self._require_items(cur, kind, fresh=fresh)
+                    has_pending = any(not r.disabled and r.request.get("pending_link") for r in cur.load().llm_runs)
+                    if has_pending:
+                        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+                        paper_export.require_workflow_text(self.pkg, targets=targets, actions=items)
+                        link_token = cur.link_consistency_token()
+                    else:
+                        paper_export.require_workflow_text(self.pkg, actions=items)
+                        link_token = None
                 if has_pending:
-                    targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
-                    paper_export.require_workflow_text(self.pkg, targets=targets, actions=items)
+                    self.check_cancel()
                     cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
-                                                    cancel=self.cancelled, preflight=False)
-                else:
-                    paper_export.require_workflow_text(self.pkg, actions=items)
+                                                    cancel=self.cancelled, preflight=False, expected_token=link_token)
+                    with self.pkg.locked():
+                        items = [a for a, _ in cur.effective()]
             return items
         items = self._require_items(cur, kind, fresh=fresh)
         if kind == "targets" and self.state.track != "original_code":
@@ -758,6 +796,7 @@ class _Pass:
         self.original_figures()
         self.keep_main_claims()
         self.check_cancel()
+        self._check_shared_extraction()
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
                                     reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"),
@@ -949,9 +988,10 @@ class _Pass:
                     raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
                                  "Review the script before running.", place="script", missing=missing,
                                  targets_changed=targets_changed, plan_changed=plan_changed)
-                # Even a revision applied in this request may have been edited during dependency checks.
-                if self.state.revision_jobs and self.script_author() is None:
-                    raise _pause("script_modified", "The revised script was replaced by the template. Resume to implement it.", place="script")
+                # Verify authorship on every recreation run (initial, blinded correction, and informed revision):
+                # hand edits during dependency checks raise script_modified; reversion to bare template pauses here.
+                if self.script_author() is None:
+                    raise _pause("script_modified", "The analysis script was replaced by the template. Resume to implement it.", place="script")
                 return run.start(self.pkg, runs=2, revision_jobs=self.state.revision_jobs)
 
         return self.start_job("run", launch)
@@ -1296,6 +1336,6 @@ PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
-    "extraction_outdated": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
-    "blinding_leak": "codegen", "run_required": "run",
+    "extraction_outdated": "targets", "extraction_unavailable": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "blinding_leak": "codegen", "run_required": "run", "curation_changed": "actions",
 }

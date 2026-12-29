@@ -83,6 +83,80 @@ export function extractionCounts(ext: ExtractionStatus): string {
     .filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun)).join(" · ");
 }
 
+export interface CancelExtractionDeps {
+  cancelOnBackend: () => Promise<{ cancelled?: boolean } | undefined>;
+  sleep: (ms: number) => Promise<void>;
+  say: (text: string) => void;
+  retryDelayMs?: number;
+  maxRetries?: number;
+}
+
+/** Tracks an in-flight paper extraction launch so Cancel before backend registration aborts it cleanly. */
+export class ExtractionRunGuard {
+  token = 0;
+  running = false;
+  cancelRequested = false;
+  startedOnBackend = false;
+
+  begin(): number {
+    this.token += 1;
+    this.running = true;
+    this.cancelRequested = false;
+    this.startedOnBackend = false;
+    return this.token;
+  }
+
+  isActive(token: number): boolean {
+    return this.token === token;
+  }
+
+  shouldAbortBeforeStart(token: number): boolean {
+    return this.cancelRequested || this.token !== token;
+  }
+
+  markStartedOnBackend(token: number): boolean {
+    if (this.shouldAbortBeforeStart(token)) return false;
+    this.startedOnBackend = true;
+    return true;
+  }
+
+  finish(token: number): boolean {
+    if (this.token !== token) return false;
+    this.running = false;
+    this.cancelRequested = false;
+    this.startedOnBackend = false;
+    return true;
+  }
+
+  async requestCancel(deps: CancelExtractionDeps): Promise<"aborted_before_start" | "cancelled" | "not_cancelled"> {
+    if (this.running) this.cancelRequested = true;
+    if (this.running && !this.startedOnBackend) {
+      deps.say("Cancelling before start…");
+      return "aborted_before_start";
+    }
+    const token = this.token;
+    const delayMs = deps.retryDelayMs ?? 150;
+    const maxRetries = deps.maxRetries ?? 6;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await deps.cancelOnBackend();
+      if (res?.cancelled) {
+        deps.say("Cancellation requested…");
+        return "cancelled";
+      }
+      if (!this.running || !this.cancelRequested || this.token !== token) {
+        return "not_cancelled";
+      }
+      if (attempt < maxRetries) {
+        await deps.sleep(delayMs);
+        if (!this.running || !this.cancelRequested || this.token !== token) {
+          return "not_cancelled";
+        }
+      }
+    }
+    return "not_cancelled";
+  }
+}
+
 export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; open?: boolean } = {}): string {
   const ext = paper.extraction;
   if (!ext) {
@@ -241,7 +315,7 @@ export async function start(folder: string) {
 
   let paper!: Paper;
   let busy = false;
-  let extRunning = false;
+  const extGuard = new ExtractionRunGuard();
   let pollTimer: number | undefined;
   let notice = "";
   let loads = 0;
@@ -303,7 +377,7 @@ export async function start(folder: string) {
       </section>
       <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected ? "Saved choices could not be read. Choose checks again."
         : !paper.selected.length ? "Add the checks you want below. Adding one starts no models or scripts." : ""))}</p>`);
-    put(head("extraction"), `<div class="sep">Extraction</div>${extractionSectionHtml(paper, { running: extRunning, open: isOpen("extraction") })}`);
+    put(head("extraction"), `<div class="sep">Extraction</div>${extractionSectionHtml(paper, { running: extGuard.running, open: isOpen("extraction") })}`);
     put(part("section-checks"), `<div class="sep">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div><div id="checks-panel"></div>`);
     for (const c of checks) {
       const mode = provenances.get(packageOf(paper, c.key) ?? "") ?? null;
@@ -320,7 +394,7 @@ export async function start(folder: string) {
     const stagesOf = (p: Place): OutlineItem[] => (isOpen(p) ? (views.get(p)?.stages ?? []).map((s) => ({ ...s, sub: true })) : []);
     outline.set([
       { id: "section-materials", label: "Paper & Materials", state: paper.scripts || paper.data_files ? "done" : "todo", detail: `${plural(paper.scripts, "script")} · ${plural(paper.data_files, "data file")}` },
-      { id: sectionId("extraction"), label: "Extraction", state: extractionStateOf(ext, extRunning), detail: !ext ? "In each workflow" : ext.target_count ? plural(ext.target_count, "target") : extractionBadge(extRunning ? { ...ext, status: "running" } : ext).label },
+      { id: sectionId("extraction"), label: "Extraction", state: extractionStateOf(ext, extGuard.running), detail: !ext ? "In each workflow" : ext.target_count ? plural(ext.target_count, "target") : extractionBadge(extGuard.running ? { ...ext, status: "running" } : ext).label },
       ...stagesOf("extraction"),
       ...checks.flatMap((c) => [{
         id: sectionId(c.key),
@@ -416,7 +490,7 @@ export async function start(folder: string) {
     const meta = anyPkg ? extractMetaFields(await host.packageMetadata(anyPkg).catch(() => null)) : {};
     if (load !== loads) return;
 
-    const now = JSON.stringify([fresh, groupMembers, meta, extRunning]);
+    const now = JSON.stringify([fresh, groupMembers, meta, extGuard.running]);
     if (quiet && (now === shown || formOpen())) return poll(fresh);
     shown = now;
     paper = fresh;
@@ -447,7 +521,7 @@ export async function start(folder: string) {
   /** While something runs, look again: its status can change without a file changing, e.g. when it is killed. */
   function poll(p: Paper) {
     stopPoll();
-    if (extRunning || p.extraction?.status === "running" || Object.values(p.checks).some((c) => c.status === "running"))
+    if (extGuard.running || p.extraction?.status === "running" || Object.values(p.checks).some((c) => c.status === "running"))
       pollTimer = window.setTimeout(() => void follow(), 1500);
   }
 
@@ -534,24 +608,33 @@ export async function start(folder: string) {
     const ext = paper.extraction;
     on("#ext-open", () => toggle("extraction"));
     on("#ext-run", async () => {
-      if (extRunning || !ext) return;
+      if (extGuard.running || !ext) return;
       let go: Go | null;
       try {
         go = await confirmExtractionChange(await host.sharedExtraction(ext.package_id), RUN_AGAIN);
       } catch (e) {
         return showError("Checking which checks use the extraction", e);
       }
-      if (!go || extRunning) return;
-      extRunning = true;
+      if (!go || extGuard.running) return;
+      const token = extGuard.begin();
       await refresh("Running paper extraction…").catch(() => {});
+      if (extGuard.shouldAbortBeforeStart(token)) {
+        if (extGuard.finish(token)) await refresh("Extraction cancelled.").catch(failed);
+        return;
+      }
       try {
         await host.aiSettings(ext.package_id); // takes over what an earlier version kept on this computer
+        if (!extGuard.markStartedOnBackend(token)) {
+          if (extGuard.finish(token)) await refresh("Extraction cancelled.").catch(failed);
+          return;
+        }
         const res = await host.runPaperExtraction(folder, {}, go);
-        extRunning = false;
+        if (!extGuard.finish(token)) return;
         await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {
-        extRunning = false;
-        if (e instanceof ApiError && e.code === "llm_call_cancelled") {
+        const wasCancelled = extGuard.isActive(token) && extGuard.cancelRequested;
+        if (!extGuard.finish(token)) return;
+        if (wasCancelled || (e instanceof ApiError && e.code === "llm_call_cancelled")) {
           await refresh("Extraction cancelled.").catch(failed);
           return;
         }
@@ -561,8 +644,11 @@ export async function start(folder: string) {
     });
     on("#ext-cancel", async () => {
       try {
-        await host.cancelPaperExtraction(folder);
-        say("Cancellation requested…");
+        await extGuard.requestCancel({
+          cancelOnBackend: () => host.cancelPaperExtraction(folder),
+          sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+          say,
+        });
       } catch (e) {
         showError("Cancelling extraction", e);
       }

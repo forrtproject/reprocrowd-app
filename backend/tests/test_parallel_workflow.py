@@ -500,3 +500,57 @@ def test_actions_recipe_survives_target_review(client, tmp_path):
     post(client, url, action="resume")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == chosen
+
+
+@pytest.mark.parametrize("join_existing", [True, False])
+def test_library_run_paper_only_cancels_owned_pass_on_error(ws, tmp_path, monkeypatch, join_existing):
+    from reprocrowd import automation
+    from reprocrowd.library import PackageHandle
+
+    root = tmp_path / f"ownership-study-{join_existing}"
+    ws.create_paper(root, "10.1234/ownership")
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    ws.add_paper_input(root, FIXTURES / "data.csv")
+    code = tmp_path / "script.py"
+    code.write_text("print(1)\n")
+    ws.add_paper_input(root, code)
+    assert ws.run_paper(root, checks=["extraction"])["extraction"]["status"] == "completed"
+
+    paper = ws.paper(root)
+    recreation_pkg = ws.package(paper.packages["recreation"].id)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_pass(self):
+        entered.set()
+        while not release.is_set() and not self.cancelled.is_set():
+            release.wait(0.02)
+        self.check_cancel()
+        raise automation._pause("targets_review", "held for test")
+
+    monkeypatch.setattr(automation._Pass, "recreation", hold_pass)
+
+    if join_existing:
+        recreation_pkg.automate("start")
+        assert entered.wait(timeout=5.0)
+
+    def boom_describe(self, **kw):
+        assert entered.wait(timeout=5.0)
+        raise OSError("unexpected track A I/O error")
+
+    monkeypatch.setattr(PackageHandle, "describe", boom_describe)
+    try:
+        with pytest.raises(OSError, match="unexpected track A I/O error"):
+            ws.run_paper(root, checks=["descriptive", "recreation"])
+        # Give wait_package a moment to observe stop.is_set() and act (or not).
+        time.sleep(0.25)
+        state = recreation_pkg.automation()
+        assert state is not None
+        if join_existing:
+            assert not state.cancel_requested, state
+            assert state.status == "running", state
+        else:
+            assert state.cancel_requested, state
+    finally:
+        release.set()
+        recreation_pkg.wait_for_automation(timeout=5.0)
