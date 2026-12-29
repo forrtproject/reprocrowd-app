@@ -101,23 +101,37 @@ def check_stata_completion(
     terminal_error = None
     saw_marker = False
     log_readable = False
-    licence_failed = False
+    licence_failed_before = False
+    licence_failed_after = False
     try:
         if not log_path.is_symlink() and log_path.is_file():
             with log_path.open("r", encoding="utf-8", errors="replace") as stream:
                 # Read bounded chunks so a single malicious log line cannot consume memory.
-                for line in iter(lambda: stream.readline(64 * 1024), ""):
-                    if _LICENSE.search(line):
-                        licence_failed = True
-                    if line.rstrip("\r\n").strip() == marker and line.endswith("\n"):
-                        saw_marker = True
-                        terminal_error = None
-                    elif match := _ERROR.fullmatch(line):
-                        terminal_error = match[1]
+                at_line_start = True
+                for chunk in iter(lambda: stream.readline(64 * 1024), ""):
+                    ends_line = chunk.endswith("\n")
+                    if at_line_start and ends_line:
+                        if _LICENSE.search(chunk):
+                            if saw_marker:
+                                licence_failed_after = True
+                            else:
+                                licence_failed_before = True
+                        if chunk.rstrip("\r\n").strip() == marker:
+                            saw_marker = True
+                            terminal_error = None
+                        elif match := _ERROR.fullmatch(chunk):
+                            terminal_error = match[1]
+                    elif _LICENSE.search(chunk):
+                        if saw_marker:
+                            licence_failed_after = True
+                        else:
+                            licence_failed_before = True
+                    at_line_start = ends_line
             log_readable = True
     except OSError:
         pass
-    if licence_failed:
+    clean_completion = returncode == 0 and log_readable and saw_marker and sentinel_matches and terminal_error is None
+    if licence_failed_after or (licence_failed_before and not clean_completion):
         return "stata_license_failure", "The Stata log reports a licence failure."
     if terminal_error is not None:
         return "stata_return_code", f"The Stata log reports terminal r({terminal_error});."

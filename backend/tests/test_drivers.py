@@ -26,12 +26,40 @@ def test_r_driver(rscript, tmp_path, fail):
     sentinel = tmp_path / "completion"
     driver = build_driver("r_script", script, working_dir=tmp_path, nonce=NONCE,
                           sentinel_path=sentinel, runtime=rscript)
-    result = subprocess.run(driver.argv, cwd=driver.cwd, capture_output=True, text=True, timeout=15)
+    result = subprocess.run(driver.argv, cwd=driver.cwd, env=dict(os.environ, **driver.env), capture_output=True, text=True, timeout=15)
     assert check_completion(driver, result.returncode).ok is not fail, result.stderr
     assert sentinel.exists() is not fail
     if not fail:
         assert sentinel.read_text().strip() == NONCE
         assert "[1] 42" in result.stdout
+
+
+def test_r_driver_hides_nonce_from_command_args(rscript, tmp_path):
+    script = tmp_path / "args.R"
+    script.write_text('cat(paste(commandArgs(trailingOnly = TRUE), collapse=","))')
+    driver = build_driver("r_script", script, working_dir=tmp_path, nonce=NONCE,
+                          sentinel_path=tmp_path / "completion", runtime=rscript)
+    assert NONCE not in driver.argv
+    result = subprocess.run(driver.argv, cwd=driver.cwd, env=dict(os.environ, **driver.env), capture_output=True, text=True, timeout=15)
+    assert check_completion(driver, result.returncode).ok, result.stderr
+    assert result.stdout == ""
+
+
+def test_stata_log_parser_handles_comments_and_long_lines(tmp_path):
+    from reprocrowd.drivers.stata import check_stata_completion
+
+    log = tmp_path / "run.log"
+    marker = f"__REPROCROWD_STATA_COMPLETE__ {NONCE}\n"
+    log.write_text(". * Note: subjects not licensed to drive are excluded\n" + marker)
+    assert check_stata_completion(0, log, NONCE, True) == (None, None)
+
+    # A 64 KiB line followed by r(198); must not trigger a false terminal error on chunk split.
+    log.write_text(marker + ("x" * 65536) + "r(198);\n")
+    assert check_stata_completion(0, log, NONCE, True) == (None, None)
+
+    # Genuine license failure without clean completion is still reported.
+    log.write_text("Stata license file not found\n")
+    assert check_stata_completion(1, log, NONCE, False)[0] == "stata_license_failure"
 
 
 def test_rmarkdown_driver_in_live_sandbox(rscript, tmp_path):
@@ -53,7 +81,7 @@ def test_rmarkdown_driver_in_live_sandbox(rscript, tmp_path):
     )
     driver = build_driver("r_markdown", script, working_dir=tmp_path, nonce=NONCE,
                           sentinel_path=tmp_path / "completion", runtime=rscript)
-    env = dict(os.environ, HOME=str(tmp_path), TMPDIR=str(tmp_path),
+    env = dict(os.environ, **driver.env, HOME=str(tmp_path), TMPDIR=str(tmp_path),
                R_LIBS=os.pathsep.join(deps.stdout.splitlines()))
     argv = driver.argv
     if sys.platform == "darwin":

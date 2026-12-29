@@ -59,7 +59,8 @@ def prepare(pkg: Package, previews: dict[str, str], *, warnings: list[str] | Non
     if folder.is_symlink() or folder.is_junction():
         raise conflict("package_invalid", "Data previews require an ordinary jobs directory.")
     for old in folder.glob("data-preview-*.txt"):
-        old.unlink()
+        if old.is_file() or old.is_symlink():
+            old.unlink()
     # Importing R's data-frame reader can be slow on first use. Keep the prompt's file numbering.
     other, r_files = [], []
     for dest, src in previews.items():
@@ -183,9 +184,16 @@ def _sheets(path: Path):
     from python_calamine import CalamineWorkbook
 
     if zipfile.is_zipfile(path):
+        total = 0
         with zipfile.ZipFile(path) as book:
-            if sum(x.file_size for x in book.infolist()) > 256 * 1024**2:
-                raise ValueError("expanded workbook too large")
+            for info in book.infolist():
+                if info.is_dir():
+                    continue
+                with book.open(info) as stream:
+                    while chunk := stream.read(1 << 16):
+                        total += len(chunk)
+                        if total > 256 * 1024**2:
+                            raise ValueError("expanded workbook too large")
     with CalamineWorkbook.from_path(path) as book:
         yield f"Sheets: {_text(book.sheet_names)}\n"
         for name in book.sheet_names:

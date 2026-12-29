@@ -19,7 +19,8 @@ import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { pilotRepoChanged, zenodoSubmitterChanged, zenodoUploadTargetChanged } from "./publish-guard";
-import { applyTheme, Creator, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, Creator, loadSettings, parseObject, writeJson, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { pilotPage } from "./web-links";
 import * as updater from "./updater";
 import { notAsRecorded, watchFolder } from "./watch";
 import type { AiSettings, Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
@@ -34,6 +35,14 @@ const opened = new Map<number, Set<string>>(); // webContents id → the package
 const enc = encodeURIComponent;
 const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, "");
 const stateFile = (id: string) => path.join(userData(), "ui-state", `${id.replace(/[^\w.-]/g, "_")}.json`);
+
+function readState(file: string) {
+  try {
+    return parseObject(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
 
 /** Forget the packages a window opened. */
 export const closePackages = (wc: WebContents) => void opened.delete(wc.id);
@@ -97,6 +106,22 @@ function formatCreators(c: Creator) {
 
 function creators() {
   return formatCreators(loadSettings().zenodo.creator);
+}
+
+/** Check the encoded path before URL normalization and the decoded path the backend will see. */
+export function packagePath(base: string, sub: string): string {
+  const invalid = () => new Error(`invalid package path ${sub}`);
+  if (typeof sub !== "string" || !/^([/:][\w./:%!'()*~-]*)?$/.test(sub)) throw invalid();
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(sub);
+  } catch {
+    throw invalid();
+  }
+  if (/[\\\x00-\x1f\x7f?#]/.test(decoded) || decoded.split("/").some((part) => part === "." || part === "..")) throw invalid();
+  const target = new URL(base + sub, "http://backend").pathname;
+  if (target !== base && !target.startsWith(base + "/") && !target.startsWith(base + ":")) throw invalid();
+  return decoded;
 }
 
 async function openOutside(url: string) {
@@ -363,18 +388,8 @@ export function makeApi(wc: WebContents) {
     const base = `/v1/packages/${enc(id)}`;
     const folder = async () => (await summary(id)).path as string;
     async function pkg(method: string, sub: string, json?: unknown, query?: Record<string, string | number | boolean>, responseType: ResponseType = "json") {
-      if (!/^([/:][\w./:%-]*)?$/.test(sub) || sub.split("/").includes("..")) throw new Error(`invalid package path ${sub}`);
-      // Percent-encoded dot segments (%2e%2e) are resolved by the URL parser: check where the request really goes.
-      const scope = base, target = new URL(scope + sub, "http://backend").pathname;
-      if (target !== scope && !target.startsWith(scope + "/") && !target.startsWith(scope + ":")) throw new Error(`invalid package path ${sub}`);
+      const rest = packagePath(base, sub);
       if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error(`invalid method ${method}`);
-      // On the path as the backend sees it: /%66ulltexts or /a/%2e%2e/fulltexts are /fulltexts too.
-      let rest: string;
-      try {
-        rest = decodeURIComponent(target.slice(scope.length));
-      } catch {
-        throw new Error(`invalid package path ${sub}`);
-      }
       if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is managed by ReproCrowd and cannot be edited directly here.");
       return request(method, base + sub, { json, query, responseType, timeout: method === "GET" ? 120_000 : LONG });
     }
@@ -445,18 +460,8 @@ export function makeApi(wc: WebContents) {
         if (parts.length) shell.showItemInFolder(path.join(dir, ...parts));
         else shell.openPath(dir);
       },
-      loadState: async () => {
-        try {
-          return JSON.parse(fs.readFileSync(stateFile(id), "utf8"));
-        } catch {
-          return null;
-        }
-      },
-      saveState: async (state: unknown) => {
-        const f = stateFile(id);
-        fs.mkdirSync(path.dirname(f), { recursive: true });
-        fs.writeFileSync(f, JSON.stringify(state, null, 2));
-      },
+      loadState: async () => readState(stateFile(id)),
+      saveState: async (state: unknown) => writeJson(stateFile(id), state),
 
       // ---------- Zenodo ----------
       depositPreview: async (opts: { note: string; exclude?: string[] }) =>
@@ -753,6 +758,8 @@ export function makeApi(wc: WebContents) {
       const known = await get<any[]>("/v1/packages");
       const pending = folders.filter((folder) => !known.some((p) => norm(p.path) === norm(folder)));
       if (!folders.length) throw new Error("This paper lists no usable workspace folders.");
+      // Tools launched in a workspace may also read configuration from its parent.
+      if (paper && !(await confirmToolSettings(win(), dir))) return null;
       for (const folder of pending) {
         if (!fs.existsSync(path.join(folder, "datapackage.json"))) throw new Error(`${folder} has no datapackage.json. Choose a paper or package folder.`);
         if (!(await confirmToolSettings(win(), folder))) return null;
@@ -802,6 +809,10 @@ export function makeApi(wc: WebContents) {
       if (running) running.cancelled = true; // an opening still under way stops at the end of its step
     },
     openUrl: openOutside,
+    openPilot: async (url: string) => {
+      const { api_url } = await get<{ api_url?: string }>("/v1/github-pilots", undefined, 10_000);
+      await openOutside(pilotPage(url, api_url));
+    },
 
     // ---------- settings, backend, Zenodo account ----------
     /** Just the saved appearance, without the token and keychain lookups of getConfig. */
@@ -874,6 +885,7 @@ export function makeApi(wc: WebContents) {
     saveSandboxEnforcement: async (enforce: boolean) => {
       const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
       if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
+      if (enforce === false) await confirmCommands(win(), ["run.enforce_sandbox = false"]);
       return backend.saveSandboxEnforcement(enforce);
     },
     saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
@@ -926,12 +938,12 @@ export function makeApi(wc: WebContents) {
       const url = `/v1/packages/${enc(id)}/ai-settings`;
       const settings = await get<AiSettings>(url);
       const file = stateFile(id);
-      const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+      const state = readState(file);
       const old = ["providers", "llmProfile", "llmModel", "agentProfile", "agentModel"];
       if (!state || !old.some((k) => k in state)) return settings;
       const tasks = Object.fromEntries(Object.entries(savedProviders(state)).filter(([t, choice]) => choice && settings.tasks[t as Task]?.source === "default"));
       old.forEach((k) => delete state[k]);
-      fs.writeFileSync(file, JSON.stringify(state, null, 2)); // first: a choice that no longer works is reported once
+      writeJson(file, state); // first: a choice that no longer works is reported once
       if (!Object.keys(tasks).length) return settings;
       return (await request("PATCH", url, { json: { tasks } }).catch((e: Error) => {
         throw new Error(`The AI provider chosen for this reproduction can't be used any more, so it follows the app default now. ${e.message}`);

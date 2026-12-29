@@ -99,6 +99,11 @@ STATA_CLI = ("stata-mp", "stata-se", "stata-be", "stata")
 def find_stata(path: str | None) -> str | None:
     """Stata's console program. The GUI programs (StataMP, xstata) can't run unattended; on case-insensitive disks ``stata``
     would find the GUI's ``Stata``, so the name on disk must be exactly the console program's."""
+    if os.name == "nt":
+        from .drivers.stata import find_stata_cli
+        found = find_stata_cli(path)
+        if found:
+            return found[0]
     dirs = [Path(d) for d in (path or "").split(os.pathsep) if d]
     dirs += sorted(Path("/Applications").glob("Stata*/Stata*.app/Contents/MacOS")) + sorted(Path("/Applications").glob("Stata*.app/Contents/MacOS"))
     dirs += sorted(Path("/usr/local").glob("stata*"))

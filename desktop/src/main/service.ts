@@ -5,15 +5,9 @@
 //   backend_timeout        it accepted the request but didn't answer in time
 import { app } from "electron";
 import { ensure, StartError } from "./backend";
+import { readErrorProblem, type ErrorProblem } from "./http-error";
 
-export interface Problem {
-  type?: string;
-  title?: string;
-  status: number;
-  detail?: string;
-  code: string;
-  [extra: string]: unknown;
-}
+export type Problem = ErrorProblem;
 
 export class ServiceError extends Error {
   constructor(message: string, public problem: Problem) {
@@ -76,8 +70,7 @@ export async function request(method: string, path: string, opts: RequestOptions
   }
   const type = r.headers.get("content-type") ?? "";
   if (!r.ok) {
-    const p = type.includes("json") ? await r.json().catch(() => undefined) : undefined;
-    const problem: Problem = p && typeof p.code === "string" ? { ...p, status: r.status } : { status: r.status, code: "backend_error", detail: (await r.text().catch(() => "")).slice(0, 500) };
+    const problem = await readErrorProblem(r, type);
     throw new ServiceError(problem.detail || problem.title || `HTTP ${r.status}`, problem);
   }
   const rt = opts.responseType ?? "json";

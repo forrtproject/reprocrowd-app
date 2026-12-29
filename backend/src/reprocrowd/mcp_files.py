@@ -94,19 +94,17 @@ def patch_script(root: Path, master: str, path: str, old_text: str, new_text: st
         raise Refused("expected non-empty old_text and string new_text")
     with dest.open("r", encoding="utf-8", newline="") as f:
         current = f.read()
-    nl = "\r\n" if "\r\n" in current else "\n" if "\n" in current else "\r" if "\r" in current else "\n"
-    old_norm = old_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
-    new_norm = new_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
-    if current.count(old_norm) > 0:
-        match_old, match_new = old_norm, new_norm
-    else:
-        match_old, match_new = old_text, new_text
-    count = current.count(match_old)
+    count = current.count(old_text)
+    if count == 0:
+        nl = "\r\n" if "\r\n" in current else "\n" if "\n" in current else "\r" if "\r" in current else "\n"
+        old_text = old_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
+        new_text = new_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
+        count = current.count(old_text)
     if count == 0:
         raise Refused(f"old_text was not found in {path}")
     if count > 1:
         raise Refused(f"old_text matched {count} places in {path}; include more context so it matches once")
-    updated = current.replace(match_old, match_new, 1)
+    updated = current.replace(old_text, new_text, 1)
     if not updated.strip() or len(updated.encode("utf-8")) > 2_000_000:
         raise Refused("expected a non-empty script up to 2 MB")
     from .package import atomic_write

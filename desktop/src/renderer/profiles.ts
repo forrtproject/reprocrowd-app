@@ -5,6 +5,7 @@ import { variantName, type AiChanges, type Task } from "../provider-types";
 import { cliModel, cliOf, host, modelCompatible, type ProviderCatalog } from "./api";
 import { loadProviders } from "./llm";
 import { cliStates, label, providerText, type Profile, type State } from "./llm-status";
+import { PURE_AI_VOIDING_LABEL } from "./pure-ai-guard";
 import { modal } from "./panel";
 import type { AiSection, AiSettings, Go } from "./types";
 import { esc, showAllSuggestions } from "./util";
@@ -140,7 +141,8 @@ function taskRow(row: HTMLElement, task: Task, state: State, catalog: ProviderCa
 }
 
 /** Draws the line and returns `update`, to draw it again from the present settings; an open Advanced panel is left alone. */
-export function mountProviders(root: HTMLElement, tasks: Task[], ai: () => AiSettings | null, save: (changes: AiChanges, go: Go) => Promise<void>) {
+export function mountProviders(root: HTMLElement, tasks: Task[], ai: () => AiSettings | null,
+  confirmPureAiEdit: (action: string) => Promise<Go | null>, save: (changes: AiChanges, go: Go) => Promise<void>) {
   root.innerHTML = `<div class="provider-bar"><b>AI provider</b><span class="provider-summary"></span>
     <button class="ghost small-btn" type="button" aria-expanded="false">Advanced…</button></div>
     <div class="provider-options" hidden></div>`;
@@ -160,6 +162,7 @@ export function mountProviders(root: HTMLElement, tasks: Task[], ai: () => AiSet
   const close = () => { body.hidden = true; button.setAttribute("aria-expanded", "false"); };
   button.onclick = async () => {
     if (!body.hidden) return close();
+    if (!(await confirmPureAiEdit(PURE_AI_VOIDING_LABEL.providersEdit))) return;
     button.setAttribute("aria-expanded", "true");
     body.hidden = false;
     body.innerHTML = '<span class="spinner"></span> Loading AI settings…';

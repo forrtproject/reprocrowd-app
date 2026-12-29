@@ -164,11 +164,13 @@ class Resource(Model):
     @field_validator("path", "jsonSchema")
     @classmethod
     def _package_relative(cls, v: str | None) -> str | None:
-        # The plan and the master script take r.path as it is: the same rules as Package.path, and no leading /.
+        # Manifest uniqueness compares strings, so reject aliases that Package.path would normalise.
         # No URLs either: validation (frictionless) would fetch them, so opening a package could make the app request
         # any address, including ones on the user's own network (#91).
-        if v is not None and (v.startswith("/") or _URL.match(v) or unsafe_parts([p for p in v.split("/") if p not in ("", ".")])):
-            raise ValueError(f"not a package-relative path: {v!r}")
+        if v is not None:
+            parts = v.split("/")
+            if _URL.match(v) or any(p in ("", ".") for p in parts) or unsafe_parts(parts):
+                raise ValueError(f"not a package-relative path: {v!r}")
         return v
 
 

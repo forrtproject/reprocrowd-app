@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from .. import identifiers
 from ..schemas.common import Box
@@ -18,9 +21,11 @@ def grobid_coords(el) -> list[Box] | None:
     for part in (el.get("coords") or "").split(";"):
         try:
             p, x, y, w, h = (float(v) for v in part.split(","))
-        except ValueError:
+            if not all(math.isfinite(v) for v in (p, x, y, w, h)) or p < 1:
+                continue
+            boxes.append(Box(page=int(p), x0=x, y0=y, x1=x + w, y1=y + h, origin="top"))
+        except (ValueError, OverflowError, ValidationError):
             continue
-        boxes.append(Box(page=int(p), x0=x, y0=y, x1=x + w, y1=y + h, origin="top"))
     return boxes or None
 
 

@@ -7,6 +7,7 @@ after, and copies the files it must be able to put back to a temporary folder ou
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -204,6 +205,15 @@ class Backup:
             shutil.rmtree(p)
         atomic_write(p, data)
         return True
+
+    def preserve(self) -> None:
+        """Retire a failed rollback's backup from the startup sweep and keep its path-to-blob index for recovery."""
+        from .staging import _owner
+
+        owner = _owner(self.root)
+        self.root = self.root.rename(self.root.with_name("reprocrowd-recovery-" + self.root.name.removeprefix(PREFIX)))
+        owner.unlink(missing_ok=True)
+        (self.root / "files.json").write_text(json.dumps(self.files, indent=2), encoding="utf-8")
 
     def cleanup(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)

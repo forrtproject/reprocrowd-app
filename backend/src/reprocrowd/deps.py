@@ -150,7 +150,10 @@ def run_env(env: Mapping[str, str], libs: Mapping[str, Path]) -> dict[str, str]:
 
 def python_name(spec: str) -> str:
     """The distribution a requirement names, normalized (PEP 503)."""
-    return re.sub(r"[-_.]+", "-", _PYTHON_NAME.match(spec)[0]).lower()
+    match = _PYTHON_NAME.match(spec)
+    if match is None:
+        return re.sub(r"[-_.]+", "-", spec).lower()
+    return re.sub(r"[-_.]+", "-", match[0]).lower()
 
 
 def check_names(language: str, names: list[str]) -> list[str]:
@@ -472,12 +475,30 @@ def install_r_sources(program: list[str], specs: list[str], lib: Path | None, en
 
 def drop_replaced(lib: Path) -> None:
     """pip --target replaces a package's code but keeps the description of the version it replaced: only the newest one stands."""
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        InvalidVersion = ValueError
+        Version = None
+
+    def _key(p: Path) -> tuple[int, object, int]:
+        ver_str = p.name.removesuffix(".dist-info").rsplit("-", 1)[-1]
+        if Version is not None:
+            try:
+                return (1, Version(ver_str), p.stat().st_mtime_ns)
+            except InvalidVersion:
+                pass
+        return (0, (), p.stat().st_mtime_ns)
+
     found: dict[str, list[Path]] = {}
     for p in lib.glob("*.dist-info"):
         if not p.is_symlink():
-            found.setdefault(python_name(p.name.removesuffix(".dist-info").rsplit("-", 1)[0]), []).append(p)
+            stem = p.name.removesuffix(".dist-info").rsplit("-", 1)[0]
+            if not _PYTHON_NAME.match(stem):
+                continue
+            found.setdefault(python_name(stem), []).append(p)
     for paths in found.values():
-        for p in sorted(paths, key=lambda p: p.stat().st_mtime_ns)[:-1]:
+        for p in sorted(paths, key=_key)[:-1]:
             shutil.rmtree(p)
 
 

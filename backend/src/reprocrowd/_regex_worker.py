@@ -14,7 +14,7 @@ _MISSING = object()
 
 
 def _anchored_line_regex(pattern: str) -> str:
-    body = re.sub(r"^\(\?[aiLmsux]+\)", "", pattern, count=1)
+    body = re.sub(r"^(?:\(\?[aiLmsux]+(?:-[imsux]+)?\))+", "", pattern)
     backslashes = len(body[:-1]) - len(body[:-1].rstrip("\\"))
     anchored_end = (body.endswith("$") and backslashes % 2 == 0) or (body.endswith(("Z", "z")) and backslashes % 2 == 1)
     if len(pattern) > 4096 or not body.startswith(("^", r"\A")) or not anchored_end:
@@ -75,7 +75,7 @@ def _eval_one(selector: Any, lines: list[str], anchor_cache: dict[str, list[int]
     token: Any = _MISSING
     for line in lines[start:end]:
         match = compiled.fullmatch(line)
-        if match:
+        if match and match[group] is not None:
             if token is not _MISSING:
                 return {"error_code": "ambiguous_match", "error_detail": "The log regex matched more than one line."}
             token = match[group]

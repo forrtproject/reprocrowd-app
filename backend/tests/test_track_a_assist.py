@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from reprocrowd import deps, discovery, files, repairs, snapshot
+from reprocrowd import deps, discovery, files, original_code_agent, repairs, snapshot, staging
 from reprocrowd.config import AgentProfile, settings
 from reprocrowd.package import sha256_file
 from test_api import problem
@@ -205,6 +205,36 @@ def test_inputs_are_restored(confined, assist, study, pkg_a):
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_restore_deleted_directory_with_symlink_first(assist, study, pkg_a):
+    folder = pkg_a.path("inputs/d")
+    folder.mkdir()
+    (folder / "z").write_bytes(b"original")
+    (folder / "a").symlink_to("z")
+    job = assist("shutil.rmtree('inputs/d')")
+    refused(job, "inputs/d/a was deleted", "inputs/d/z was deleted")
+    assert (folder / "a").readlink() == Path("z")
+    assert (folder / "z").read_bytes() == b"original"
+
+
+def test_failed_restore_keeps_recovery_backup(assist, study, pkg_a, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    original = pkg_a.path("inputs/proj/a.py").read_bytes()
+
+    def fail(*args):
+        raise OSError("restore failed")
+
+    monkeypatch.setattr(original_code_agent, "_undo_tree", fail)
+    job = assist("os.unlink('inputs/proj/a.py')")
+    refused(job, "restore failed")
+    assert "undone" not in job["error"]
+    backup, = tmp_path.glob("reprocrowd-recovery-*")
+    assert str(backup) in job["error"]
+    staging.sweep(older_than_s=0)
+    digest = json.loads((backup / "files.json").read_text())["inputs/proj/a.py"]
+    assert (backup / "blobs" / digest).read_bytes() == original
 
 
 def test_the_assistant_needs_no_git(confined, assist, study, pkg_a, monkeypatch):

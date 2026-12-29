@@ -101,10 +101,11 @@ export class CheckView {
       this.status(problems.join(" "), problems.length ? "error" : "info");
       const tasks: Task[] = this.o.kind === "extraction" ? ["extraction"] :
         this.o.kind === "assessment" ? ["descriptive"] : ["extraction", "coding", "interpretation"];
-      this.drawProviders = mountProviders(this.root.querySelector<HTMLElement>(".nb-providers")!, tasks, () => data.ai, async (changes, go) => {
-        data.ai = await data.pkg.changeAiSettings(changes, go);
-        await (this.o.onAiChanged ?? (() => this.follow()))();
-      });
+      this.drawProviders = mountProviders(this.root.querySelector<HTMLElement>(".nb-providers")!, tasks, () => data.ai,
+        (action) => this.wizard.confirmPureAiEdit(action), async (changes, go) => {
+          data.ai = await data.pkg.changeAiSettings(changes, go);
+          await (this.o.onAiChanged ?? (() => this.follow()))();
+        });
       await this.wizard.start(this.o.kind, at === "last" ? data.state.step || undefined : at);
     } catch (e) {
       this.failed(e, at);
