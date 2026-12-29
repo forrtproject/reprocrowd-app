@@ -618,6 +618,40 @@ def test_parallel_run1_error_summary_does_not_claim_run2_never_started(client, p
     assert det["summary"] == "Run 1 gave errors instead of values, so the runs were not compared."
 
 
+def test_rerun_replaces_output_directory_with_file(client, pkg):
+    root = package_with_targets(client, pkg)
+
+    def run(script):
+        (root / "Snakefile").write_text(snakefile(SCRIPT + script))
+        response = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"})
+        job = wait(client, pkg, response.json()["id"])
+        assert job["status"] == "succeeded", job
+
+    run("os.makedirs('outputs/plot')\nopen('outputs/plot/a.csv', 'w').write('first')\n")
+    plot = root / "outputs/plot"
+    assert (plot / "a.csv").read_text() == "first"
+    run("open('outputs/plot', 'w').write('second')\n")
+    assert plot.read_text() == "second"
+
+
+def test_output_cleanup_preserves_root_and_does_not_follow_links(pkg, tmp_path):
+    from reprocrowd.package import Registry
+    from reprocrowd.run import _clear_live_outputs
+
+    package = Registry().get(pkg)
+    root = package.path("outputs")
+    (root / "empty/subdir").mkdir(parents=True)
+    _clear_live_outputs(package, "first")
+    assert root.is_dir() and not (root / "empty").exists()
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    (root / "keep").mkdir()
+    link = root / "keep/link"
+    link.symlink_to(outside, target_is_directory=True)
+    _clear_live_outputs(package, "second")
+    assert link.is_symlink() and (outside / "empty").is_dir()
+
+
 def test_rejected_rerun_leaves_live_outputs_and_manifest_untouched(client, pkg, monkeypatch):
     """A rerun rejected during staging or job admission must not delete prior outputs, figures, or change manifest/history."""
     from reprocrowd import jobs, run, staging
