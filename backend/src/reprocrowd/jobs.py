@@ -363,34 +363,63 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
            cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> None:
     key = _key(pkg, job.id)
     t0 = time.monotonic()
+    deadline = t0 + timeout_s
     try:
-        def wait_one(p: subprocess.Popen, rem: float) -> tuple[str, int]:
+        def wait_one(p: subprocess.Popen, limit: float) -> tuple[str, int]:
+            feeder: threading.Thread | None = None
+            pipe = p.stdin
+            if stdin:
+                data = stdin.encode()
+
+                def feed() -> None:
+                    try:
+                        if pipe is not None:
+                            pipe.write(data)
+                            pipe.close()
+                    except (BrokenPipeError, OSError, ValueError):
+                        pass  # the process exited or was killed early; its exit code says why
+                    finally:
+                        if pipe is not None:
+                            try:
+                                pipe.close()
+                            except (BrokenPipeError, OSError, ValueError):
+                                pass
+
+                feeder = threading.Thread(target=feed, daemon=True)
+                feeder.start()
+            elif pipe is not None:
+                try:
+                    pipe.close()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
             try:
-                p.stdin.write(stdin.encode())
-                p.stdin.close()
-            except (BrokenPipeError, OSError):
-                pass  # the process exited early; its exit code says why
-            try:
-                c = p.wait(timeout=max(0.1, rem))
+                if stop := _stop_status(key):
+                    _kill(p)
+                    return stop, p.wait()
+                rem = limit - time.monotonic()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired(p.args, 0)
+                c = p.wait(timeout=rem)
                 s = _stop_status(key) or ("succeeded" if c == 0 else "failed")
             except subprocess.TimeoutExpired:
                 _kill(p)
-                c, s = p.wait(), "timeout"
+                c = p.wait()
+                s = _stop_status(key) or "timeout"
             finally:
-                if os.name == "nt" or _stop_status(key):
-                    _kill(p)
+                _kill(p)
+                if feeder is not None:
+                    feeder.join(timeout=1.0)
             return s, c
 
-        status, code = wait_one(proc, timeout_s)
+        status, code = wait_one(proc, deadline)
         for idx in range(2, runs + 1):
             if status != "succeeded":
                 break
             if between_runs is not None and between_runs() is False:  # run 1's outputs were refused: no run 2
                 status = "failed"
                 break
-            rem = timeout_s - (time.monotonic() - t0)
-            if rem <= 0:
-                status, code = "timeout", -1
+            if deadline - time.monotonic() <= 0:
+                status, code = _stop_status(key) or "timeout", -1
                 break
             out.write(f"\n=== Determinism check: run {idx} of {runs} ===\n".encode("utf-8"))
             out.flush()
@@ -410,7 +439,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
                     break
                 _procs[key] = proc
                 _active_procs[key] = {proc}
-            status, code = wait_one(proc, rem)
+            status, code = wait_one(proc, deadline)
 
         out.close(), err.close()
         job.status, job.exit_code = status, code
