@@ -252,7 +252,7 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
     assert (job["status"], job["exit_code"]) == ("failed", 0), job
     assert job["error"] == "1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001"
     det = job["result"]["determinism"]
-    assert det["status"] == "failed" and det["summary"] == "Run 1 gave errors instead of values, so run 2 did not start."
+    assert det["status"] == "failed" and det["summary"] == "Run 1 gave errors instead of values, so the runs were not compared."
     assert json.loads((root / "jobs" / job["id"] / "problems.json").read_text()) == [{"missing": ["T001"], "table": ["T003"], "omitted": ["T004"]}]
     assert client.get(P + "/attempts").json()["record"]["attempts"][0]["runs"][0]["status"] == "run_failed"
 
@@ -597,3 +597,76 @@ Path('outputs/results.json').write_text({payload!r})
     assert job2["status"] == "failed", job2
     assert job2["result"]["determinism"]["status"] == "failed"
     assert "outputs/stale.txt" in (job2["error"] or "")
+
+
+def test_parallel_run1_error_summary_does_not_claim_run2_never_started(client, pkg):
+    """When parallel runs both execute and run 1 writes an error instead of a value, the summary must not say run 2 did not start."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    script = (
+        "print('REPEAT_STARTED', flush=True)\n"
+        + _results_script('{"id": "T001", "value": None, "step": "A01", "note": "not computed: step A01 failed (ValueError: bad)"}')
+    )
+    (root / "Snakefile").write_text(snakefile(script))
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    out = client.get(f"{P}/jobs/{job['id']}/stdout").text
+    part1, part2 = out.split("=== Determinism check: run 2 of 2 ===", 1)
+    assert "REPEAT_STARTED" in part1 and "REPEAT_STARTED" in part2
+    det = job["result"]["determinism"]
+    assert det["status"] == "failed"
+    assert "did not start" not in det["summary"]
+    assert det["summary"] == "Run 1 gave errors instead of values, so the runs were not compared."
+
+
+def test_rejected_rerun_leaves_live_outputs_and_manifest_untouched(client, pkg, monkeypatch):
+    """A rerun rejected during staging or job admission must not delete prior outputs, figures, or change manifest/history."""
+    from reprocrowd import jobs, run, staging
+    from reprocrowd.errors import ApiError, conflict
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "Snakefile").write_text(snakefile(SCRIPT + "\nopen('outputs/fig.png', 'wb').write(b'PNG-DATA')\n"))
+    initial = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
+    assert initial["status"] == "succeeded", initial
+
+    results_path = root / "outputs/results.json"
+    fig_path = root / "outputs/fig.png"
+    manifest_path = root / "datapackage.json"
+    results_bytes = results_path.read_bytes()
+    fig_bytes = fig_path.read_bytes()
+    manifest_bytes = manifest_path.read_bytes()
+    jobs_before = [j["id"] for j in client.get(P + "/jobs").json()]
+    package = Registry().get(pkg)
+
+    def assert_unchanged() -> None:
+        assert results_path.read_bytes() == results_bytes
+        assert fig_path.read_bytes() == fig_bytes
+        assert manifest_path.read_bytes() == manifest_bytes
+        assert [j["id"] for j in client.get(P + "/jobs").json()] == jobs_before
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("injected staging failure")
+
+    def busy(*args, **kwargs):
+        raise conflict("job_running", "busy")
+
+    for runs in (1, 2):
+        with monkeypatch.context() as m:
+            m.setattr(staging, "prepare", boom)
+            with pytest.raises(RuntimeError, match="injected staging failure"):
+                run.start(package, runs=runs)
+        assert_unchanged()
+
+    with monkeypatch.context() as m:
+        m.setattr(staging, "clone", boom)
+        with pytest.raises(RuntimeError, match="injected staging failure"):
+            run.start(package, runs=2)
+    assert_unchanged()
+
+    for runs in (1, 2):
+        with monkeypatch.context() as m:
+            m.setattr(jobs, "_claim", busy)
+            with pytest.raises(ApiError, match="busy"):
+                run.start(package, runs=runs)
+        assert_unchanged()
