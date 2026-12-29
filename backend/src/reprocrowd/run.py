@@ -535,6 +535,25 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
         return _start_recreation(pkg, runs, revision_jobs)
 
 
+def _clear_live_outputs(pkg: Package, jid: str, stages: tuple[staging.Stage, ...] = ()) -> tuple[dict[str, str], set[str]]:
+    """Clear prior outputs/, rebase staged output bases, sync manifest, and capture the pre-run snapshot and runtime caches.
+    Called only after staging and job admission succeed so a rejected rerun leaves prior outputs intact."""
+    with pkg.locked():
+        pkg.path(RESULTS).unlink(missing_ok=True)
+        # Every run starts from a clean outputs/ directory. Its staged copy holds none of the old outputs and nothing it doesn't
+        # write comes back, so a figure an earlier run made would otherwise stay as if this run had made it.
+        for rel in _snapshot_outputs(pkg.root):
+            pkg.path(rel).unlink(missing_ok=True)
+        for st in stages:
+            staging.rebase(st, pkg, "outputs")
+        # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
+        pre_caches = set(_runtime_caches(pkg.root))
+        with local_history.actor_context(job_id=jid):
+            files.sync(pkg)
+        before_snapshot = evidence.snapshot(pkg)
+    return before_snapshot, pre_caches
+
+
 def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) -> Job:
     tpl = current_template(pkg)
     if tpl is None:
@@ -550,16 +569,6 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
     boundary = blinding.masked(recreation.access(pkg), pkg)
     argv = run_argv(tpl.command)  # before anything is cleaned up: a missing program changes nothing
     jid = jobs.new_id(pkg)
-    pkg.path(RESULTS).unlink(missing_ok=True)
-    # Every run starts from a clean outputs/ directory. Its staged copy holds none of the old outputs and nothing it doesn't
-    # write comes back, so a figure an earlier run made would otherwise stay as if this run had made it.
-    for rel in _snapshot_outputs(pkg.root):
-        pkg.path(rel).unlink(missing_ok=True)
-    # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
-    pre_caches = set(_runtime_caches(pkg.root))
-    with local_history.actor_context(job_id=jid):
-        files.sync(pkg)
-    before_snapshot = evidence.snapshot(pkg)
 
     request = {"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend}
     if revision_jobs:
@@ -568,7 +577,7 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
     if runs >= 2:
         return _start_parallel_runs(
             pkg, tpl=tpl, argv=argv, jid=jid, runs=runs, boundary=boundary, targets=targets,
-            layouts=layouts, before_snapshot=before_snapshot, request=request,
+            layouts=layouts, request=request,
         )
 
     # The analysis runs in a staged copy outside the project, inside the OS sandbox where there is one; only outputs/ comes back.
@@ -596,6 +605,11 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
             isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
         else:
             exec_argv = _wrap_network(argv, isolation.network_denied_by)
+
+        run_state: dict[str, Any] = {"before_snapshot": {}, "pre_caches": set()}
+
+        def on_started() -> None:
+            run_state["before_snapshot"], run_state["pre_caches"] = _clear_live_outputs(pkg, jid, (stage,) if stage else ())
 
         run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
         refused: list[str] = []
@@ -662,7 +676,7 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - run_state["pre_caches"])
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -693,7 +707,7 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
                     else:
                         det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
                                             elapsed, exited == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
-            result = RunResult(snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+            result = RunResult(snapshot=run_state["before_snapshot"], results_sha256=evidence.digest(pkg, RESULTS),
                                log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                                output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
                                isolation=final_isolation, failure_hints=hints,
@@ -709,6 +723,7 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
                           events_format="text", profile=None, request=request,
                           finish=finish, merge_stderr=True, env=clean_env,
                           runs=runs, between_runs=between_runs if runs >= 2 else None, cwd=stage.root if stage else None,
+                          on_started=on_started,
                           cleanup=lambda: (shutil.rmtree(scratch, ignore_errors=True), stage and staging.cleanup(stage)))
     except BaseException:  # before the job owns them: a staged copy of the project must not be left behind
         if scratch is not None:
@@ -783,7 +798,7 @@ def _staged_boundary(boundary: recreation.Access, pkg: Package) -> recreation.Ac
 def _start_parallel_runs(
     pkg: Package, *, tpl: Any, argv: list[str], jid: str, runs: int,
     boundary: recreation.Access, targets: list[Target], layouts: dict[str, list[list[str | None]]],
-    before_snapshot: dict[str, str], request: dict[str, Any],
+    request: dict[str, Any],
 ) -> Job:
     """Run Repeat 1 and Repeat 2 concurrently in independent staged workspaces with fast-fail cancellation."""
     base_script = childenv.for_script()
@@ -813,7 +828,6 @@ def _start_parallel_runs(
     try:
         stage1 = staging.prepare(pkg, [*boundary.hidden, *_result_caches(pkg)], boundary.allowed, skip=["outputs"])
         stage2 = staging.clone(pkg, stage1)
-        pre_caches = set(_runtime_caches(pkg.root))  # caches count only when they reach the package (under outputs/)
         scratch1 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-1-"))
         scratch2 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-2-"))
 
@@ -842,7 +856,12 @@ def _start_parallel_runs(
             "r1": ("failed", None, 0.0, False),
             "r2": ("failed", None, 0.0, False),
             "start_error": None,
+            "before_snapshot": {},
+            "pre_caches": set(),
         }
+
+        def prepare_live() -> None:
+            state["before_snapshot"], state["pre_caches"] = _clear_live_outputs(pkg, jid, (stage1, stage2))
 
         def worker(ctx: jobs.JobContext) -> tuple[jobs.JobStatus, int | None]:
             abort = threading.Event()
@@ -1034,7 +1053,7 @@ def _start_parallel_runs(
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - state["pre_caches"])
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -1078,7 +1097,7 @@ def _start_parallel_runs(
                     )
 
             result = RunResult(
-                snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+                snapshot=state["before_snapshot"], results_sha256=evidence.digest(pkg, RESULTS),
                 log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                 output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
                 isolation=final_isolation, failure_hints=hints,
@@ -1095,6 +1114,7 @@ def _start_parallel_runs(
             pkg, jid=jid, type="run", argv=argv, stdin="", timeout_s=settings().run_timeout_s,
             events_format="text", profile=None,
             request=request,
+            prepare=prepare_live,
             worker=worker, finish=finish, cleanup=cleanup_all,
         )
     except BaseException:

@@ -269,12 +269,15 @@ def job_env(extra: dict[str, str] | None = None, base: Mapping[str, str] | None 
 def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str, timeout_s: int, events_format: str,
           profile: str | None, request: dict[str, Any], finish: Callable[[Job], BaseModel | None], merge_stderr: bool = False, env: dict[str, str] | None = None,
           env_pass: Iterable[str] = (), runs: int = 1, between_runs: Callable[[], bool | None] | None = None,
-          exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None, cwd: Path | None = None) -> Job:
+          exec_argv: list[str] | None = None, cleanup: Callable[[], None] | None = None, cwd: Path | None = None,
+          on_started: Callable[[], None] | None = None) -> Job:
     """merge_stderr: write stderr into stdout too (pipeline runs: errors belong in the log, in order).
     env: extra environment variables. runs > 1 repeats the command sequentially (stopping if an earlier run fails),
     calling ``between_runs`` before each repeat; if it returns False, the remaining runs are skipped and the job fails. ``exec_argv`` overrides the OS command spawned while keeping
     ``job.argv`` as the logical command; ``cleanup`` always runs when the job ends or fails to start. ``cwd``: where the
-    command starts (a staged Track B workspace); default the package folder. Logs stay in the package's jobs/ either way."""
+    command starts (a staged Track B workspace); default the package folder. ``on_started`` runs after the job is admitted
+    and saved, before the watcher thread starts (outside ``_guard``); if it raises, the child is stopped, the job is
+    recorded as failed, the slot is released, and ``cleanup`` runs. Logs stay in the package's jobs/ either way."""
     # Analysis scripts get the scripts' allowlist; agents their CLI's, plus the profile's env_pass (#91).
     base = childenv.for_script() if type == "run" else childenv.for_cli(argv, env_pass)
     if type == "run" and request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap", "staged"):
@@ -343,6 +346,34 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
         if cleanup is not None:
             cleanup()
         raise failure
+    if on_started is not None:
+        try:
+            on_started()
+        except BaseException as e:
+            with _guard:
+                _procs.pop(_key(pkg, jid), None)
+                _active_procs.pop(_key(pkg, jid), None)
+                _cancelled.discard(_key(pkg, jid))
+                _interrupted.discard(_key(pkg, jid))
+            out.close(), err.close()
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                _kill(proc)
+            finally:
+                job.status, job.finished_at, job.error = "failed", now(), f"could not start: {e}"
+                try:
+                    save(pkg, job)
+                except Exception:
+                    log.exception("job %s: could not record start failure", jid)
+                with _guard:
+                    _unclaim(_key(pkg, jid))
+            if cleanup is not None:
+                cleanup()
+            raise
     _close_orphans(pkg, jid)
     threading.Thread(target=_job_context(pkg, job).run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
