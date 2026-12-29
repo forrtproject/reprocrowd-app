@@ -54,8 +54,8 @@ _SENSITIVE_KINDS = {"fulltext", "extraction", "figure", "curation", "export", "r
 #: A comma beside a number with a decimal point separates values even without a space ([2.31,0.5]), unless it groups
 #: thousands (1,234.5). After another comma that is a row of columns, not thousands (T001,8,467.4). Between whole numbers
 #: a comma is only read as thousands (512,530).
-_NUMBER = re.compile(r"(?:(?<![\w.,])\d{1,3}(?:,\d{3})+\.\d+|(?<![\w.])\d*\.\d+)(?:[eE][-+]?\d+)?(?![\d_]|\.\d)"
-                     r"|(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:[eE][-+]?\d+)?(?![\d_]|[.,]\d)")
+_NUMBER = re.compile(r"(?:(?<![\w.,])\d{1,3}(?:,\d{3})+\.\d+|(?<![\w.])\d*\.\d+)(?:[eE][−–—+-]?\d+)?(?![\d_]|\.\d)"
+                     r"|(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:[eE][−–—+-]?\d+)?(?![\d_]|[.,]\d)")
 _SCAN_LIMIT = 2_000_000
 
 LIMITS = [
@@ -82,7 +82,7 @@ class Value:
 
 def _decimal(token: str) -> Decimal | None:
     try:
-        return abs(Decimal(token.replace(",", "")))
+        return abs(Decimal(re.sub(r"[−–—]", "-", token).replace(",", "")))
     except InvalidOperation:
         return None
 

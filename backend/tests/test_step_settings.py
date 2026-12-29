@@ -239,3 +239,12 @@ def test_the_report_lists_what_the_paper_leaves_open(client, tmp_path, monkeypat
     assert '<b class="set-assumed">Assumed</b> From which reading time' in plan and "Chosen by the coding agent: left out from 3 s" in plan
     assert '<b class="set-unspecified">Unspecified</b> Which &lt;b&gt;test' in plan  # its quote isn't in this paper
     assert "Taken from the data: 1 is fast" in plan and "The code says: 1 is slow" in plan and "Other assumptions in the code" in plan and "blanks are zero" in plan
+
+
+def test_for_agent_withholds_settings_when_paper_changed(pkg, monkeypatch):
+    step = [a.id for a, _ in Curation(pkg, "actions").effective()][-1]
+    answers(monkeypatch, [{**TRIM, "steps": [step], "targets": []}])
+    step_settings.find(pkg)
+    assert step_settings.for_agent(pkg)
+    monkeypatch.setattr(step_settings, "_paper", lambda _pkg: "different-paper-sha256")
+    assert step_settings.for_agent(pkg) == []

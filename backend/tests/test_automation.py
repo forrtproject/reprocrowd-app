@@ -1733,3 +1733,24 @@ def test_extraction_automation_clears_stale_direct_extraction_failure(client, tm
     assert ws.paper(root).extraction.status == "completed"
     act = ext_activity()
     assert act["extraction_status"] is None and act["automation_status"] == "completed"
+
+
+def test_start_job_persists_revision_job_before_wait(client, tmp_path, monkeypatch):
+    from reprocrowd.schemas.automation import AutomationState
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.jobs import Job
+
+    pkg = Registry().create(tmp_path / "rev-persist", None, track="recreation")
+    state = AutomationState(mode="full", status="running", track="recreation", started_at=now(), updated_at=now(), stage="revision")
+    p = automation._Pass(pkg, state, allow_execution=True, key="rev-persist", slot=None)
+    seen = []
+
+    def fake_wait(stage, job):
+        saved = automation.status(pkg)
+        seen.append((stage, job.id, saved.revision_jobs))
+        return job
+
+    monkeypatch.setattr(p, "wait", fake_wait)
+    job = Job(id="job-rev-1", type="codegen", status="running", argv=["true"], events_format="text", created_at=now(), stdout="jobs/job-rev-1/stdout.log", stderr="jobs/job-rev-1/stderr.log")
+    p.start_job("revision", lambda: job)
+    assert seen == [("revision", "job-rev-1", ["job-rev-1"])]

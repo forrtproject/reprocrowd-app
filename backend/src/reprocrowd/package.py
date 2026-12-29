@@ -70,7 +70,7 @@ def atomic_write(path: Path, data: bytes) -> None:
 def dump_json(data: BaseModel | Any) -> bytes:
     if isinstance(data, BaseModel):
         data = data.model_dump(mode="json", exclude_none=True)
-    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    return (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
 
 
 class Package:

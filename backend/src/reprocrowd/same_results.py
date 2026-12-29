@@ -25,7 +25,7 @@ from . import llm, paper_export, recipes, versions
 from .curation import Curation, active_bundles, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
-from .numbers import rounded_both
+from .numbers import approximate_quantum, rounded_both
 from . import history
 from .package import Package, atomic_write, dump_json
 from .printed_results import Reading, Slot, shifted, table_slots, value_cells
@@ -138,12 +138,15 @@ def agreement(a: Slot, b: Slot) -> Agreement:
     if x.value == y.value and cx == cy:
         return "same"
     if cx is None and cy is None:
-        coarse = max(x.quantum, y.quantum)
+        qx = approximate_quantum(x.token, x.comparator, x.quantum)
+        qy = approximate_quantum(y.token, y.comparator, y.quantum)
+        coarse = max(qx, qy)
         return "rounded" if set(rounded_both(x.value, coarse)) & set(rounded_both(y.value, coarse)) else "conflict"
     if cx is None or cy is None:  # a bound and a value, which may be rounded
         value, bound, how = (x, y.value, cy) if cx is None else (y, x.value, cx)
         assert how is not None
-        half = Decimal(1).scaleb(value.quantum) / 2
+        vq = approximate_quantum(value.token, value.comparator, value.quantum)
+        half = Decimal(1).scaleb(vq) / 2
         holds = value.value - half < bound if how[0] == "<" else value.value + half > bound
     else:
         if cx[0] == cy[0]:
