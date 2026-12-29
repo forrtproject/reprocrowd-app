@@ -5,7 +5,7 @@ import type { LibraryEntry } from "./api";
 import type { PackageActivity, ProvenanceMode } from "./types";
 
 /** Most advanced first: the order of the status sort. */
-export const STAGES = ["published", "draft", "sandbox", "running", "failed", "reported", "ran", "not-run", "unknown"] as const;
+export const STAGES = ["published", "draft", "sandbox", "running", "outdated", "failed", "reported", "ran", "not-run", "unknown"] as const;
 export type Stage = (typeof STAGES)[number];
 
 export const STAGE_LABEL: Record<Stage, string> = {
@@ -13,6 +13,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   draft: "Zenodo draft",
   sandbox: "On the Zenodo sandbox",
   running: "Running",
+  outdated: "Out of date",
   failed: "Last run failed or stopped",
   reported: "Report written",
   ran: "Run finished",
@@ -22,7 +23,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
 
 /** A symbol that tells the stages apart without colour. */
 export const STAGE_ICON: Record<Stage, string> = {
-  published: "✓", draft: "◐", sandbox: "◇", running: "↻", failed: "✕", reported: "▤", ran: "●", "not-run": "○", unknown: "?",
+  published: "✓", draft: "◐", sandbox: "◇", running: "↻", outdated: "↻", failed: "✕", reported: "▤", ran: "●", "not-run": "○", unknown: "?",
 };
 
 /** The recorded report (and its comparison and verdict) predates the last readable run, so it may not describe it. */
@@ -33,6 +34,7 @@ export function stageOf(a: PackageActivity | null | undefined): Stage {
   if (a.deposit) return a.deposit.sandbox ? "sandbox" : a.deposit.status; // the sandbox is a test instance, not a record
   const run = a.last_run?.status;
   if (run === "running") return "running";
+  if (a.last_run ? a.last_run.outdated : a.outdated) return "outdated";
   if (run && run !== "succeeded") return "failed"; // failed, timed out, cancelled or interrupted
   if (a.report_at && !reportOutdated(a)) return "reported";
   if (run === "succeeded" || a.compared) return "ran";
@@ -149,10 +151,12 @@ function unfinishedVerdict(a: PackageActivity): boolean {
   return a.verdict === "blocked" || a.verdict === "stale_or_invalid";
 }
 
-/** Include standalone extraction and setup/codegen jobs as well as analysis runs. */
+/** Include standalone extraction and setup/codegen jobs as well as analysis runs. How something ended doesn't count once what it was
+ * made from is out of date. */
 function processStatuses(a: PackageActivity) {
-  const jobStatus = jobSupersededByReport(a) ? undefined : (a.last_job ?? a.last_run)?.status;
-  return [a.extraction_status, a.automation_status, jobStatus];
+  const job = a.last_job ?? a.last_run;
+  const jobStatus = job?.outdated || jobSupersededByReport(a) ? undefined : job?.status;
+  return [a.extraction_status, a.automation_outdated ? undefined : a.automation_status, jobStatus];
 }
 
 function groupFailed(members: LibraryEntry[]): boolean {
@@ -186,7 +190,7 @@ export function groupStatus(members: LibraryEntry[]): GroupStatus {
     if (!a) continue;
     const job = a.last_job ?? a.last_run;
     if (job && a.report_at && time(job.at) > time(a.report_at)) return "Incomplete";
-    if (unfinishedVerdict(a)) return "Incomplete";
+    if (a.outdated || unfinishedVerdict(a)) return "Incomplete";
     if (a.runs_unreadable) return "Incomplete"; // the unreadable record may be a newer run, with any outcome
     if (a.report_at || a.deposit?.status === "published" || (a.automation_status === "completed" && track !== null)) {
       done = true;

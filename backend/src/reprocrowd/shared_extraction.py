@@ -28,6 +28,7 @@ Use = Literal["own", "unused", "current", "outdated", "unavailable"]
 CHECKS: dict[papers.Track, BadgeKind] = {"original_code": "computational", "recreation": "recreation"}
 OUTDATED = "The paper's extraction changed since this check used it"
 CHANGED = f"{OUTDATED}. Bring the check up to date."
+RERUN = "The paper's extraction changed, and this check hasn't run with it yet. Run it again."
 UNAVAILABLE = "The paper's shared extraction package is missing, unregistered, or unreadable"
 
 
@@ -96,7 +97,7 @@ def outdated(pkg: Package) -> str | None:
     shown = report.shown_snapshot(written.read_text(encoding="utf-8")) if written.is_file() else None
     if (curation.target_set_sha256(frozen.results) != curation.target_set_sha256(targets)
             or written.is_file() and (shown is None or shown[1] != ref.snapshot_sha256)):
-        return "The paper's extraction changed, and this check hasn't run with it yet. Run it again."
+        return RERUN
     return None
 
 

@@ -989,6 +989,12 @@ def _show_provenance(data, json_):
         typer.echo(f"{name:13} {part['status']:11} {', '.join(part['changed_files'])}")
 
 
+@app.command("stages")
+def package_stages(pkg: str):
+    """Show where each stage of the workflow stands, and why one is out of date."""
+    out(call("GET", f"/packages/{pkg}/stages"))
+
+
 @app.command("history")
 def history_cmd(pkg: str, component: Optional[str] = typer.Option(None, "--component"),
                 limit: Optional[int] = typer.Option(None, "--limit", min=1),

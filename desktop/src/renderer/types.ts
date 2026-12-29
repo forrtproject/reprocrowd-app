@@ -109,11 +109,22 @@ export interface PackageVersion {
   message: string;
 }
 
+export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
+/** A stage of the workflow, in its order. `state` is null when nothing recorded says; `reason`: why it is out of date. */
+export interface StageStatus { stage: string; state: StepState | null; reason: string | null }
+
+export interface JobActivity {
+  status: JobStatus;
+  at: string;
+  /** It ran with an extraction or AI settings that changed since, so how it ended no longer counts. */
+  outdated?: boolean;
+}
+
 export interface PackageActivity {
   created_at: string;
   last_activity_at?: string;
-  last_run: { status: JobStatus; at: string } | null;
-  last_job?: { status: JobStatus; at: string } | null;
+  last_run: JobActivity | null;
+  last_job?: JobActivity | null;
   extraction_status?: AutomationStatus | null;
   has_target_history?: boolean;
   /** Some job records couldn't be read: a later run may be missing from last_run. */
@@ -124,6 +135,10 @@ export interface PackageActivity {
   report_at: string | null;
   deposit: { status: "draft" | "published"; sandbox: boolean } | null;
   automation_status?: AutomationState["status"] | null;
+  /** As for a job. */
+  automation_outdated?: boolean;
+  /** A check's results were made with an extraction or AI settings that changed since. */
+  outdated?: boolean;
   provenance_mode?: ProvenanceMode | null;
 }
 

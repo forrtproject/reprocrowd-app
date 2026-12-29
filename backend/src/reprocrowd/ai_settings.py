@@ -27,6 +27,7 @@ from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json, package_lock
 from .schemas.ai_settings import AiChoice, AiSettingsFile, EarlierResult, Section, Task
 from .schemas.common import now
+from .schemas.jobs import Job
 
 FILE = "paper-ai.json"
 OWN_FILE = "jobs/ai/settings.json"  # in a folder: a .json directly in jobs/ is read as a job
@@ -359,6 +360,18 @@ def made_with(pkg: Package, call: str, profile: str | None, model: str | None) -
     isn't recorded here came with an extraction taken from another package, and is that one's matter."""
     was = _recorded(_json(pkg, f"llm-calls/{call}/call.json"))
     return was is None or _alike("extraction", was, _choose("extraction", profile, model))
+
+
+def is_set(pkg: Package, task: Task, profile: str | None, model: str | None) -> bool:
+    """Whether the reproduction is set to this profile and model for the task."""
+    state = _load(_home(pkg))
+    return state is not None and (choice := state.tasks.get(task)) is not None and (choice.profile, choice.model) == (profile, model)
+
+
+def current_job(pkg: Package, job: Job) -> bool:
+    """Whether an agent's job, however it ended, ran with the settings that the reproduction has now."""
+    state, was = _load(_home(pkg)), _recorded({**job.request, "profile": job.profile})
+    return state is not None and was is not None and (choice := state.tasks.get("coding")) is not None and _alike("coding", was, choice)
 
 
 def superseded(pkg: Package, kind: Literal["targets", "actions", "plan", "coding"], profile: str | None, model: str | None) -> list[str]:

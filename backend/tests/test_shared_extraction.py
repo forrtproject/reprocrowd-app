@@ -1,13 +1,16 @@
 """All checks of a paper work from its one extraction."""
 import json
+from datetime import datetime, timedelta, timezone
 from threading import Event, Thread
 
 import pytest
 
-from reprocrowd import Workspace, automation, cli, extraction_archive, extraction_stage, papers, report, shared_extraction
+from reprocrowd import Workspace, automation, cli, extraction_archive, extraction_stage, jobs, papers, report, shared_extraction
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
+from reprocrowd.schemas.automation import AutomationState
+from reprocrowd.schemas.jobs import Job
 from test_automation import post, settle
 from test_extraction_stage import calls
 from test_papers import FIXTURES, add_inputs, cell, client, configure_track_a, py, rc, sandboxed, spec, target, unmasked, writes  # noqa: F401
@@ -194,6 +197,49 @@ def test_a_stopped_check_says_that_its_extraction_changed(client, study, unmaske
     assert check.status == "stale" and check.detail == shared_extraction.CHANGED
     assert client.patch(edit, json={"disabled": False}).status_code == 200
     assert ws.paper(root).checks["recreation"].status == "paused"
+
+
+@pytest.mark.parametrize(("pid", "check"), [(A, "computational"), (B, "recreation")])
+def test_an_outdated_check_leaves_no_failure_standing(client, study, pid, check):  # noqa: F811
+    """Its stages, its row on the paper's page and Home agree: what failed with the earlier extraction is history."""
+    ws, root = study
+    ws.extract_paper(root)
+    ws.select_checks(root, ["computational", "recreation"])
+    assert client.post(url(pid) + "/targets:freeze").status_code == 200
+    pkg = Registry().get(pid)
+
+    def fail(name):
+        at = datetime.now(timezone.utc)
+        pkg.path(f"jobs/{name}").mkdir(parents=True)
+        jobs.save(pkg, Job(id=name, type="run", status="failed", argv=["x"], created_at=at, finished_at=at + timedelta(seconds=1),
+                           stdout=f"jobs/{name}/stdout.log", stderr=f"jobs/{name}/stderr.log", events_format="text"))
+        state = AutomationState(mode="full", status="failed", stage="run", track=pkg.load().reprocrowd.track, started_at=at, updated_at=at)
+        pkg.path("jobs/automation.json").write_text(state.model_dump_json())
+
+    def seen():
+        states = {s.stage: s.state for s in ws.package(pid).stages()}
+        a = next(p for p in client.get("/v1/packages").json() if p["id"] == pid)["activity"]
+        assert a["last_run"]["status"] == a["automation_status"] == "failed"  # recorded all the same
+        assert a["last_run"]["outdated"] == a["last_job"]["outdated"] == a["automation_outdated"]
+        assert states["run"] == ("outdated" if a["last_run"]["outdated"] else "failed")
+        return ws.paper(root).checks[check].status, a["outdated"], a["last_run"]["outdated"]
+
+    fail("job-1")
+    assert seen() == ("failed", False, False)
+    edit = url(EXT) + "/targets/T003"
+    assert client.patch(edit, params={"breaking": True}, json={"disabled": True}).status_code == 200
+    assert seen() == ("stale", True, True)
+    assert client.patch(edit, json={"disabled": False}).status_code == 200  # undone: it is a failure of the current one again
+    assert seen() == ("failed", False, False)
+    assert client.patch(edit, params={"breaking": True}, json={"disabled": True}).status_code == 200
+    # Taking the change doesn't bring the old failure back
+    assert client.post(url(pid) + "/extraction:use").status_code == 200
+    assert seen() == ("stale", True, True)
+    ref = extraction_stage.snapshot_ref(pkg)
+    assert pkg.path("jobs/job-1.json").is_file() and jobs.load(pkg, "job-1").created_at < ref.applied_at
+    # but one with the new extraction counts
+    fail("job-2")
+    assert seen() == ("failed", True, False)
 
 
 def test_reviewed_targets_go_into_the_check_without_a_warning(client, study, unmasked):  # noqa: F811

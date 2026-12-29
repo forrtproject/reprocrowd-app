@@ -1270,23 +1270,6 @@ for (const env of [{}, { OPENCODE_PERMISSION: '{"*":"deny"}' }]) {
 const inline = '# lost\n[llm.profiles]\nother = { argv = ["other"], output = "text" }\n';
 assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm.profiles.other }, profile);
 
-// The route's step states come from the package's records; what isn't recorded shows no state.
-{
-  const { stepStates } = await load('src/renderer/repro/step-states.ts');
-  const job = (type, status) => ({ type, status });
-  const fresh = stepStates({ originalCode: false, resources: [], jobs: [], targets: 0, actions: 0 });
-  assert.deepEqual(fresh, ['todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
-  const ran = stepStates({ originalCode: false, resources: [{ path: 'inputs/a.csv', kind: 'input' }, { path: 'run.py', kind: 'script' }, { path: 'report.html', kind: 'report' }],
-    jobs: [job('codegen', 'failed'), job('codegen', 'succeeded'), job('run', 'timeout')], targets: 3, actions: 2 });
-  assert.deepEqual(ran, ['done', 'done', 'done', 'done', 'done', 'stopped', 'done']); // the latest job of each kind counts
-  // code written by hand: no codegen job, but a run, so no state rather than "not started"
-  assert.equal(stepStates({ originalCode: false, resources: [], jobs: [job('run', 'running')], targets: 1, actions: 1 })[4], undefined);
-  // original code: no analysis plan or code generation states; unreadable targets show none
-  const oc = stepStates({ originalCode: true, resources: [], jobs: [job('original_code_assist', 'failed')], targets: undefined });
-  assert.deepEqual([oc[1], oc[2], oc[3], oc[4]], [undefined, undefined, 'failed', undefined]);
-  console.log('Workflow step states passed.');
-}
-
 {
   const { usageText } = await load('src/renderer/repro/usage.ts');
   const { taskProgress } = await load('src/renderer/repro/wizard.ts');
@@ -1343,6 +1326,8 @@ console.log('Model scoping, LLM status light, profile validation, sandbox and de
   assert.equal(stageOf(act({ runs_unreadable: true })), 'unknown'); // an unreadable job record may be a run
   assert.equal(stageOf(act({ compared: { matched: 1, total: 2 } })), 'ran'); // results recorded without a run record
   assert.equal(stageOf(act({ last_run: { status: 'timeout', at: '2026-02-01T00:00:00Z' }, report_at: '2026-01-20T00:00:00Z' })), 'failed');
+  assert.equal(stageOf(act({ outdated: true, last_run: { status: 'failed', at: '2026-02-01T00:00:00Z', outdated: true } })), 'outdated');
+  assert.equal(stageOf(act({ outdated: true, last_run: { status: 'failed', at: '2026-02-01T00:00:00Z', outdated: false } })), 'failed');
   assert.equal(stageOf(act({ last_run: { status: 'succeeded', at: '2026-02-01T00:00:00Z' }, report_at: '2026-02-02T00:00:00Z' })), 'reported');
   assert.equal(stageOf(act({ deposit: { status: 'published', sandbox: true } })), 'sandbox'); // the sandbox isn't a record
   assert.equal(stageOf(act({ deposit: { status: 'draft', sandbox: false } })), 'draft');
@@ -1875,6 +1860,15 @@ console.log('Activity log, problem reports and banner texts passed.');
       assert.equal(notSuperseded.needsAttention, true);
     }
   }
+  // A check that is out of date is unfinished, however it ended; a failure of what is current still counts.
+  const superseded = { outdated: true, automation_status: "failed", automation_outdated: true, last_job: { ...job("failed"), outdated: true } };
+  assert.equal(status(superseded), "Incomplete");
+  assert.equal(group(superseded).needsAttention, false);
+  assert.equal(status(superseded, report), "Incomplete");
+  assert.equal(status(superseded, { last_job: job("failed") }), "Failed");
+  assert.equal(status({ ...superseded, last_job: job("failed") }), "Failed");
+  assert.equal(status({ ...superseded, last_job: job("running") }), "Running");
+  assert.equal(status({ ...report, outdated: true, automation_status: "completed", automation_outdated: true }), "Incomplete");
   assert.equal(status({ compared: { matched: 1, total: 2 } }), "Incomplete");
   assert.equal(status({ has_target_history: true }), "Incomplete");
   assert.equal(status({ has_target_history: true }, report), "Done");
@@ -1967,20 +1961,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('failed'), 'bad');
   assert.equal(toSidebarStageState('stopped'), 'need');
   assert.equal(toSidebarStageState('outdated'), 'stale');
-  const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
-  const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
-  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
-  assert.deepEqual(withExtraction(ran), ran);
-  const madeOtherwise = (extraction, coding) => ({ tasks: { extraction: { outdated: extraction }, coding: { outdated: coding } } });
-  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation'), ['done', 'done', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation', true)[1], 'outdated'); // its own targets
-  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'computational'), ['done', 'done', 'done', 'outdated', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'recreation'), ran); // another check's
-  assert.deepEqual(withAiSettings(['done', 'done'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'outdated']);
-  assert.deepEqual(withAiSettings(ran, null, 'recreation'), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
   const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
@@ -1988,6 +1968,8 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(stageReceiptText(1, 'done', baseFacts), '12 targets');
   assert.equal(stageReceiptText(2, 'done', baseFacts), '4 analysis steps');
   assert.equal(stageReceiptText(5, 'running', baseFacts), 'Running…');
+  assert.equal(stageReceiptText(5, 'failed', { ...baseFacts, runStatus: 'failed' }), 'Last run: failed');
+  assert.equal(stageReceiptText(5, 'outdated', { ...baseFacts, runStatus: 'failed' }), 'Needs to run again');
   assert.equal(stageReceiptText(6, 'done', baseFacts), 'Report generated');
   assert.equal(stageReceiptText(1, 'done', { ...baseFacts, extractionOnly: true, targets: 1 }), '1 target extracted');
 

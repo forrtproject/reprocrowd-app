@@ -14,7 +14,7 @@ import { confirmExtractionChange } from "../shared-extraction";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
-import type { AiSettings, AutomationState, DescriptiveView, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
+import type { AiSettings, AutomationState, DescriptiveView, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction, StageStatus, StepState } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
 import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
@@ -25,7 +25,7 @@ import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
 import { bindUsage } from "./usage";
-import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates, withAiSettings, withExtraction } from "./step-states";
+import { STATE_ICON, STATE_LABEL } from "./step-states";
 
 /** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
  * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
@@ -84,6 +84,8 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
     if (st === "outdated") return "Out of date";
     return "Not started";
   }
+  // How its last job ended is of what was there before: the stage itself still tells.
+  if (st === "outdated" && (index === 4 || index === 5 || (index === 3 && f.originalCode))) return "Needs to run again";
   switch (index) {
     case 0:
       return f.inputCount ? `${f.inputCount} input file${f.inputCount === 1 ? "" : "s"}` : "No input files yet";
@@ -676,12 +678,13 @@ export class Wizard {
     clearTimeout(this.statesTimer);
     let running = false;
     try {
-      const [manifest, jobs, targetList, actionList, auto, prov, shared, descView, ai] = await Promise.all([
+      const [manifest, jobs, targetList, actionList, auto, stages, prov, shared, descView, ai] = await Promise.all([
         this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
         this.app.pkg.get<Job[]>("/jobs"),
         this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
         this.originalCode ? undefined : this.app.pkg.get<unknown[]>("/actions").catch(() => undefined),
         this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
+        this.assessmentOnly ? undefined : this.app.pkg.get<StageStatus[]>("/stages"),
         this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
         this.extractionOnly || this.assessmentOnly ? undefined : this.app.pkg.sharedExtraction().catch(() => undefined),
         this.assessmentOnly
@@ -701,13 +704,6 @@ export class Wizard {
       const targets = targetList?.length;
       const actions = actionList?.length;
       const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
-      const autoState: StepState | undefined = auto?.status === "running"
-        ? "running"
-        : auto?.status === "failed"
-          ? "failed"
-          : auto?.status === "paused" || auto?.status === "cancelled" || auto?.status === "interrupted"
-            ? "stopped"
-            : undefined;
       const inputsBefore = this.facts.inputCount;
       const lastOf = (type: Job["type"]) => [...jobs].reverse().find((j) => j.type === type)?.status;
       this.facts = {
@@ -724,22 +720,7 @@ export class Wizard {
         codegenStatus: lastOf("codegen"),
         assistStatus: lastOf("original_code_assist"),
       };
-      this.states = this.extractionOnly
-        ? [
-          resources.some((r) => r.kind === "extraction") ? "done" : "todo",
-          autoState ?? (targets === undefined ? undefined : targets > 0 ? "done" : "todo"),
-        ]
-        : this.assessmentOnly
-          ? [descriptiveStageState(descView)]
-          : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
-      if (!this.assessmentOnly) {
-        this.states = withAiSettings(this.states, ai, this.extractionOnly ? "extraction" : this.originalCode ? "computational" : "recreation", !shared?.extraction);
-      }
-      if (!this.assessmentOnly && !this.extractionOnly) {
-        const step = auto?.status === "running" ? automationStep(auto.stage, this.originalCode) : undefined;
-        if (step !== undefined) this.states[step] = "running";
-        if (lastOf("install_deps") === "running") this.states[this.originalCode ? 3 : 5] = "running";
-      }
+      this.states = stages ? stages.map((s) => s.state ?? undefined) : [descriptiveStageState(descView)];
       if (!!inputsBefore !== !!this.facts.inputCount) this.autoHost?.draw(true); // it asks for the inputs
       const reload = new Set<StageHost>();
       this.syncStages((s) => reload.add(s));
