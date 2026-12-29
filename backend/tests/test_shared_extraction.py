@@ -302,6 +302,76 @@ def test_results_do_not_count_while_the_extraction_cannot_be_read(client, study)
     assert "can't be read" in papers._outdated(Registry().get(B))
 
 
+def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_path, study, sandboxed):  # noqa: F811
+    ws, root = study
+    path, pkg = configure_track_a(client, A, tmp_path)
+    post(client, path, action="start", allow_execution=True)
+    assert settle(client, path)["status"] == "completed"
+    report.write_archive(pkg)
+    assert ws.paper(root).checks["computational"].status == "completed"
+    ext_pkg = Registry().get(EXT)
+    [t] = ws.package(EXT).targets()
+
+    # 1. Unregister the extraction package (files remain on disk).
+    Registry().remove(EXT)
+    try:
+        assert shared(client, A) == {"extraction": None, "use": "unavailable", "rerun": False, "target_count": 0, "used_by": []}
+        assert shared(client, B)["use"] == "unavailable"
+        r = client.patch(url(A) + f"/targets/{t.id}", json={"description": "Edited"})
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.post(url(A) + "/extraction:use")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.put(url(A) + "/archive")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        paper = ws.paper(root)
+        assert not paper.packages["original_code"].current
+        assert paper.checks["computational"].status == "stale"
+        assert paper.checks["recreation"].status == "stale"
+    finally:
+        Registry().create(ext_pkg.root, None, adopt=True, pid=EXT)
+
+    # Re-registering restores the check (current again if extraction content is unchanged).
+    assert shared(client, A)["use"] == "current"
+    # Edit extraction while registered, unregister, verify re-registering restores "outdated".
+    assert client.patch(url(EXT) + f"/targets/{t.id}", params={"breaking": True}, json={"description": "Changed"}).status_code == 200
+    assert shared(client, A)["use"] == "outdated"
+    Registry().remove(EXT)
+    assert shared(client, A)["use"] == "unavailable"
+    Registry().create(ext_pkg.root, None, adopt=True, pid=EXT)
+    assert shared(client, A)["use"] == "outdated"
+
+    # 2. Corrupt the extraction package's manifest.
+    manifest_path = ext_pkg.path("datapackage.json")
+    original_manifest = manifest_path.read_bytes()
+    manifest_path.write_text("{corrupt", encoding="utf-8")
+    try:
+        assert shared(client, A)["use"] == "unavailable"
+        r = client.patch(url(A) + f"/targets/{t.id}", json={"description": "Edited"})
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        r = client.put(url(A) + "/archive")
+        assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text
+        paper = ws.paper(root)
+        assert not paper.packages["original_code"].current
+        assert paper.checks["computational"].status == "stale"
+    finally:
+        manifest_path.write_bytes(original_manifest)
+    assert shared(client, A)["use"] == "outdated"
+
+    # 3. Genuine standalone package and v1 folder stay "own".
+    standalone_dir = tmp_path / "standalone"
+    standalone = ws.create(standalone_dir, track="recreation")
+    assert shared(client, standalone.id)["use"] == "own"
+    v1_path = root / "paper.json"
+    v2_text = v1_path.read_text(encoding="utf-8")
+    v1_data = {k: v for k, v in json.loads(v2_text).items() if k != "extraction"} | {"schema_version": "1"}
+    v1_path.write_text(json.dumps(v1_data), encoding="utf-8")
+    try:
+        assert shared(client, A)["use"] == "own"
+        assert shared(client, B)["use"] == "own"
+    finally:
+        v1_path.write_text(v2_text, encoding="utf-8")
+
+
 def test_an_extraction_pass_of_a_check_is_not_resumed(study):
     pkg, stamp = Registry().get(B), automation.now()
     automation._save(pkg, automation.AutomationState(mode="extraction", status="cancelled", stage="targets", started_at=stamp, updated_at=stamp))

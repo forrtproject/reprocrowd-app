@@ -1127,7 +1127,7 @@ def shared_extraction_status(pkg: Pkg):
           summary="Bring a check up to date with the paper's extraction",
           description="Replaces the check's targets, links and main claims by the extraction's as they are now, and records which. What the check "
                       "made from an earlier version is kept, and is out of date until it is made again. Null if there is nothing to take.",
-          responses=errors("automation_running", "job_running", "targets_empty", "in_use", "name_taken", "extraction_replaced",
+          responses=errors("extraction_unavailable", "automation_running", "job_running", "targets_empty", "in_use", "name_taken", "extraction_replaced",
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def use_extraction(pkg: Pkg):
     return shared_extraction.use(pkg, update=True)

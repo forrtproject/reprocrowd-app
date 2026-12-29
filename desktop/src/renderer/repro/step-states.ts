@@ -28,7 +28,7 @@ function lastJob(jobs: Job[], type: Job["type"]): StepState {
 /** What a check made from the paper's extraction no longer counts once that changed: those stages lose their tick. After it was brought up to
  * date, only its results are still from before (`rerun`). What failed, stopped or never ran stays as it is. */
 export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun">): (StepState | undefined)[] {
-  const from = shared?.use === "outdated" ? 1 : shared?.rerun ? 5 : Infinity;
+  const from = shared?.use === "outdated" || shared?.use === "unavailable" ? 1 : shared?.rerun ? 5 : Infinity;
   return states.map((st, k) => (k >= from && (k === 1 || st === "done") ? "outdated" : st));
 }
 
