@@ -36,7 +36,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import ai_settings, attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, shared_extraction, usage, verdict, versions, writer
+from .. import ai_settings, attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, shared_extraction, stages, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from .. import config
 from ..config import resolve_effort, resolve_model, settings
@@ -624,6 +624,14 @@ def list_packages(page: Paged):
 def get_package(pkg: AnyPkg):
     summary = pkg.summary()
     return {**summary, "paper_path": papers.linked_root(pkg, summary["track"])}
+
+
+@api.get("/packages/{pkg}/stages", tags=["packages"], response_model=list[stages.StageState], summary="Where each stage of the workflow stands",
+         description="In the order of the workflow, worked out from what the package records. A stage is out of date when the paper's extraction or "
+                     "the AI settings it was made with changed since, and so is every stage below it, however those ended. Changes nothing.",
+         responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
+def get_stages(pkg: Pkg):
+    return stages.stages(pkg)
 
 
 @api.get("/packages/{pkg}/manifest", tags=["packages"], summary="The package's datapackage.json", response_model=dict[str, Any])

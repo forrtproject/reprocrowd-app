@@ -126,17 +126,15 @@ def _recorded(m, path: str):
 
 def activity(pkg: Package) -> PackageActivity:
     """Call it without holding the package's lock: whether a check is out of date depends on the extraction package too."""
-    from . import papers
+    from . import automation, stages
 
     m = pkg.load()
     try:
-        outdated = papers.outdated_work(pkg)
+        auto_state = automation.status(pkg)
+        basis = stages.basis(pkg, auto_state)
     except (ApiError, OSError, ValueError):
         log.warning("could not read whether %s is out of date", pkg.root, exc_info=True)
-        outdated = None
-
-    def superseded(status: str | None, at: datetime | None) -> bool:
-        return outdated is not None and status != "running" and papers.superseded(pkg, outdated, _utc(at))
+        auto_state, basis = None, stages.Basis(pkg)
 
     latest = _utc(m.reprocrowd.created_at) or datetime.min.replace(tzinfo=timezone.utc)
 
@@ -148,7 +146,7 @@ def activity(pkg: Package) -> PackageActivity:
 
     for r in m.resources:
         bump(getattr(r.reprocrowd, "added_at", None))
-    out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest, outdated=outdated is not None)
+    out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest, outdated=basis.reason is not None)
     latest_job = None
     latest_run = None
     for f in sorted(pkg.path("jobs").glob("job-*.json")) if pkg.path("jobs").is_dir() else []:
@@ -165,10 +163,10 @@ def activity(pkg: Package) -> PackageActivity:
             latest_run = job
     if latest_job:
         out.last_job = JobActivity(status=latest_job.status, at=latest_job.finished_at or latest_job.created_at,
-                                   outdated=superseded(latest_job.status, latest_job.created_at))
+                                   outdated=latest_job.status != "running" and basis.job(latest_job) is not None)
     if latest_run:
         out.last_run = JobActivity(status=latest_run.status, at=latest_run.finished_at or latest_run.created_at,
-                                   outdated=superseded(latest_run.status, latest_run.created_at))
+                                   outdated=latest_run.status != "running" and basis.job(latest_run) is not None)
     # Paper extraction runs outside jobs and may leave no automation record.
     from . import extraction_stage
     if progress := extraction_stage.progress(pkg):
@@ -179,12 +177,10 @@ def activity(pkg: Package) -> PackageActivity:
     if (auto := _read_regular_json(pkg, "jobs/automation.json")) is not None:
         st = auto.get("status")
         if st == "running":
-            from . import automation
-            state = automation.status(pkg)
-            st = state.status if state else None
+            st = auto_state.status if auto_state else None
         if isinstance(st, str) and st in _AUTOMATION_STATUSES:
             out.automation_status = st  # type: ignore[assignment]
-            out.automation_outdated = superseded(st, _parse_dt(auto.get("updated_at")))
+            out.automation_outdated = auto_state is not None and st != "running" and basis.automation(auto_state) is not None
         bump(_parse_dt(auto.get("updated_at")))
         bump(_parse_dt(auto.get("started_at")))
     if (prov := _read_regular_json(pkg, f"{history.FOLDER}/provenance.json")) is not None:

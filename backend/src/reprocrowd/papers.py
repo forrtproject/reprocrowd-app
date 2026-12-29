@@ -20,9 +20,8 @@ import os
 import shutil
 import stat
 import tempfile
-from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
@@ -38,6 +37,9 @@ from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema
 from .schemas.original_code import PackageVerdict
 from .schemas.paper_folder import PaperChecks, PaperFile
+
+if TYPE_CHECKING:
+    from .stages import Basis
 
 log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
@@ -253,36 +255,6 @@ def _outdated(pkg: Package) -> str | None:
     except (ApiError, OSError, ValueError):
         log.warning("the extraction that %s shares is unreadable", pkg.id, exc_info=True)
         return "The paper's extraction can't be read, so it isn't known whether this check's results still count."
-
-
-def _reviewing(pkg: Package, outdated: str | None, state: AutomationState | None) -> bool:
-    """Whether the check only waits for its targets to be reviewed, so that a change leaves nothing of it out of date."""
-    from . import shared_extraction
-
-    return outdated != shared_extraction.UNAVAILABLE and shared_extraction.reviewing(pkg, state)
-
-
-def superseded(pkg: Package, outdated: str | None, at: datetime | None) -> bool:
-    """Whether a failure or stop at ``at`` no longer counts. What a check is made from being out of date puts everything below it out of
-    date, however that ended. Once the check took the changed extraction, only what ended before that is; a later failure is of the new one.
-    ``outdated``: ``_outdated(pkg)``."""
-    from . import ai_settings, extraction_stage, shared_extraction
-
-    if outdated is None:
-        return False
-    if outdated != shared_extraction.RERUN or at is None or ai_settings.outdated(pkg):
-        return True
-    ref = extraction_stage.snapshot_ref(pkg)
-    return ref is None or at < ref.applied_at
-
-
-def outdated_work(pkg: Package) -> str | None:
-    """Why what a check made no longer counts, as its status on the paper's page says, or None. Call it before taking the package's lock."""
-    from . import automation
-
-    if pkg.load().reprocrowd.track not in TRACKS or not (outdated := _outdated(pkg)):
-        return None
-    return None if _reviewing(pkg, outdated, automation.status(pkg)) else outdated
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -862,7 +834,7 @@ def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: li
 
 
 def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
-           *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
+           *, cmp: Comparison | None = None, v: PackageVerdict | None = None, basis: Basis) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
     from . import ai_settings, original_code, recreation, shared_extraction
 
@@ -915,16 +887,17 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         omitted = f"{scope.left_out} left out" if scope.recorded else "earlier selection not recorded"
         check.coverage = f"{scope.selected} selected · {omitted} · {scope.unchecked_count} unchecked"
         return check
-    if record.report:
+    # Paused, failed, interrupted or cancelled, and with what the check works from now.
+    superseded = basis.automation(state) if state and state.status != "completed" else None
+    stopped = state is not None and not superseded and (state.problem is not None or state.status in ("failed", "interrupted", "cancelled"))
+    if record.report and not (stopped and selected and state.status == "failed" and _after_report(pkg, state)):
         reason = record.stale_reason or "Regenerate the report."
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
-    if outdated and outdated != shared_extraction.RERUN and not _reviewing(pkg, outdated, state):
-        return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
-    if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
-        if outdated == shared_extraction.RERUN and superseded(pkg, outdated, state.updated_at):
-            return CheckResult(status="stale", detail=outdated)
+    if superseded or basis.reason and basis.reason != shared_extraction.RERUN and not stopped:
+        return CheckResult(status="stale", detail=superseded or basis.reason or "")  # however it ended: that was with other targets or settings
+    if stopped:
         # Resume is still required even when the user has since fixed the prerequisite.
         if kind == "recreation" and state.problem and state.problem.code == "inputs_missing" and any(
                 r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in pkg.load().by_kind("input")):
@@ -933,8 +906,8 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
     from . import evidence
 
     latest = evidence.latest_run(pkg)
-    if latest and outdated:
-        return CheckResult(status="stale", detail=outdated)
+    if latest and basis.reason:
+        return CheckResult(status="stale", detail=basis.reason)
     if latest or record.verdict or record.comparison:
         return CheckResult(status="in_progress", detail="Review the run and generate a report to record the outcome.")
     m = pkg.load()
@@ -951,6 +924,12 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
     if not m.by_kind("extraction"):
         return CheckResult(status="blocked", detail="Parse the article to extract results automatically.")
     return CheckResult(status="ready", detail="Review the inputs before starting. Execution requires permission.")
+
+
+def _after_report(pkg: Package, state: AutomationState) -> bool:
+    """Whether the automated workflow ended after the report was written, which otherwise supersedes how it ended."""
+    written = [r.reprocrowd.added_at for r in pkg.load().resources if r.path == report.REPORT and getattr(r.reprocrowd, "added_at", None)]
+    return not written or max(written) < state.updated_at
 
 
 def _sentence(text: str) -> str:
@@ -976,11 +955,11 @@ def _stopped(state: AutomationState) -> CheckResult:
 
 
 def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
-            *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
+            *, cmp: Comparison | None = None, v: PackageVerdict | None = None, basis: Basis) -> CheckResult:
     from . import attempts
 
     try:
-        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v, outdated=outdated)
+        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v, basis=basis)
         if kind == "recreation" and (history := attempts.summarize(pkg)):
             check.attempts = history.headline
             if history.stage == "first" and check.status in ("ready", "in_progress"):
@@ -1057,7 +1036,7 @@ def summary(root: Path) -> PaperSummary:
     except (OSError, ValueError):
         # Never choose execution workflows on the strength of unreadable state.
         selected = None
-    from . import automation, curation, extraction_stage, recreation
+    from . import automation, curation, extraction_stage, recreation, stages
 
     fresh_tracks = []
     title = None
@@ -1084,7 +1063,7 @@ def summary(root: Path) -> PaperSummary:
                 checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
             continue
         state = automation.status(pkg)  # automation takes its own lock before package operations
-        outdated = _outdated(pkg)
+        outdated, basis = _outdated(pkg), stages.basis(pkg, state)
         with pkg.locked():
             m = pkg.load()
             title = title or m.title
@@ -1100,7 +1079,7 @@ def summary(root: Path) -> PaperSummary:
                 pass  # unreadable targets never authorise fresh extraction
             packages[track] = record
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v, outdated=outdated)
+                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v, basis=basis)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()

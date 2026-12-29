@@ -109,6 +109,10 @@ export interface PackageVersion {
   message: string;
 }
 
+export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
+/** A stage of the workflow, in its order. `state` is null when nothing recorded says; `reason`: why it is out of date. */
+export interface StageStatus { stage: string; state: StepState | null; reason: string | null }
+
 export interface JobActivity {
   status: JobStatus;
   at: string;
@@ -1126,8 +1130,6 @@ export interface SharedExtraction {
   use: "own" | "unused" | "current" | "outdated" | "unavailable" | null;
   /** The check took a change of the extraction and hasn't run with it yet. */
   rerun: boolean;
-  /** When the check took the extraction it has now; null while it has taken none. */
-  taken_at?: string | null;
   target_count: number;
   /** The checks that a change to the extraction makes out of date. */
   used_by: Check[];

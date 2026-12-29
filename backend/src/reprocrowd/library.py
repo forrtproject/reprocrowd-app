@@ -36,7 +36,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, ai_settings, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts, shared_extraction,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts, shared_extraction, stages,
                step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -526,6 +526,11 @@ class PackageHandle:
     def history(self, component: HistoryComponent | None = None, limit: int | None = None, since_seq: int | None = None) -> HistoryList:
         """Local package changes after since_seq, oldest first."""
         return read_events(self._pkg, component=component, limit=limit, since_seq=since_seq)
+
+    @_reads
+    def stages(self) -> list[stages.StageState]:
+        """Where each stage of the workflow stands, in order. A stage that is out of date puts every stage below it out of date."""
+        return stages.stages(self._pkg)
 
     @_reads
     def activity(self) -> activity.PackageActivity:

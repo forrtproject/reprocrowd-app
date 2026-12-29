@@ -40,7 +40,7 @@ def shared(client, pid):  # noqa: F811
 
 def test_a_check_lists_the_papers_targets_and_refuses_to_change_them(client, study):  # noqa: F811
     ws, root = study
-    assert shared(client, A) == {"extraction": EXT, "use": "unused", "rerun": False, "taken_at": None, "target_count": 0, "used_by": []}
+    assert shared(client, A) == {"extraction": EXT, "use": "unused", "rerun": False, "target_count": 0, "used_by": []}
     ws.extract_paper(root)
     for pid in (A, B):
         assert shared(client, pid)["use"] == "unused" and shared(client, pid)["target_count"] == 3
@@ -67,7 +67,7 @@ def test_a_check_lists_the_papers_targets_and_refuses_to_change_them(client, stu
 def test_a_check_takes_the_extraction_when_it_builds_on_it(client, study):  # noqa: F811
     ws, root = study
     ws.extract_paper(root)
-    assert shared(client, EXT) == {"extraction": EXT, "use": None, "rerun": False, "taken_at": None, "target_count": 3, "used_by": []}
+    assert shared(client, EXT) == {"extraction": EXT, "use": None, "rerun": False, "target_count": 3, "used_by": []}
     action = {"kind": "analysis", "summary": "Compare", "produces": ["T001"], "unreferenced": True, "note": "by hand"}
     assert client.post(url(B) + "/actions", json=action).status_code == 201
     assert shared(client, B)["use"] == "current" and shared(client, A)["use"] == "unused"
@@ -217,9 +217,11 @@ def test_an_outdated_check_leaves_no_failure_standing(client, study, pid, check)
         pkg.path("jobs/automation.json").write_text(state.model_dump_json())
 
     def seen():
+        states = {s.stage: s.state for s in ws.package(pid).stages()}
         a = next(p for p in client.get("/v1/packages").json() if p["id"] == pid)["activity"]
         assert a["last_run"]["status"] == a["automation_status"] == "failed"  # recorded all the same
         assert a["last_run"]["outdated"] == a["last_job"]["outdated"] == a["automation_outdated"]
+        assert states["run"] == ("outdated" if a["last_run"]["outdated"] else "failed")
         return ws.paper(root).checks[check].status, a["outdated"], a["last_run"]["outdated"]
 
     fail("job-1")
@@ -234,7 +236,7 @@ def test_an_outdated_check_leaves_no_failure_standing(client, study, pid, check)
     assert client.post(url(pid) + "/extraction:use").status_code == 200
     assert seen() == ("stale", True, True)
     ref = extraction_stage.snapshot_ref(pkg)
-    assert shared(client, pid)["taken_at"] and pkg.path("jobs/job-1.json").is_file() and jobs.load(pkg, "job-1").created_at < ref.applied_at
+    assert pkg.path("jobs/job-1.json").is_file() and jobs.load(pkg, "job-1").created_at < ref.applied_at
     # but one with the new extraction counts
     fail("job-2")
     assert seen() == ("failed", True, False)
@@ -291,7 +293,7 @@ def test_targets_from_before_the_extraction_was_shared_become_the_papers(client,
     path = root / "paper.json"
     v2 = path.read_text()
     path.write_text(json.dumps({k: v for k, v in json.loads(v2).items() if k != "extraction"} | {"schema_version": "1"}))
-    assert shared(client, B) == {"extraction": None, "use": "own", "rerun": False, "taken_at": None, "target_count": 0, "used_by": []}
+    assert shared(client, B) == {"extraction": None, "use": "own", "rerun": False, "target_count": 0, "used_by": []}
     ws.package(B).extract()
     ws.package(B).edit_target("T001", description="Checked by hand")
     path.write_text(v2)
@@ -359,7 +361,7 @@ def test_missing_unregistered_or_corrupt_extraction_is_unavailable(client, tmp_p
     # 1. Unregister the extraction package (files remain on disk).
     Registry().remove(EXT)
     try:
-        assert shared(client, A) == {"extraction": None, "use": "unavailable", "rerun": False, "taken_at": None, "target_count": 0, "used_by": []}
+        assert shared(client, A) == {"extraction": None, "use": "unavailable", "rerun": False, "target_count": 0, "used_by": []}
         assert shared(client, B)["use"] == "unavailable"
         r = client.patch(url(A) + f"/targets/{t.id}", json={"description": "Edited"})
         assert r.status_code == 409 and r.json()["code"] == "extraction_unavailable", r.text

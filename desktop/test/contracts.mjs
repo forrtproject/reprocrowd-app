@@ -1270,23 +1270,6 @@ for (const env of [{}, { OPENCODE_PERMISSION: '{"*":"deny"}' }]) {
 const inline = '# lost\n[llm.profiles]\nother = { argv = ["other"], output = "text" }\n';
 assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm.profiles.other }, profile);
 
-// The route's step states come from the package's records; what isn't recorded shows no state.
-{
-  const { stepStates } = await load('src/renderer/repro/step-states.ts');
-  const job = (type, status) => ({ type, status });
-  const fresh = stepStates({ originalCode: false, resources: [], jobs: [], targets: 0, actions: 0 });
-  assert.deepEqual(fresh, ['todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
-  const ran = stepStates({ originalCode: false, resources: [{ path: 'inputs/a.csv', kind: 'input' }, { path: 'run.py', kind: 'script' }, { path: 'report.html', kind: 'report' }],
-    jobs: [job('codegen', 'failed'), job('codegen', 'succeeded'), job('run', 'timeout')], targets: 3, actions: 2 });
-  assert.deepEqual(ran, ['done', 'done', 'done', 'done', 'done', 'stopped', 'done']); // the latest job of each kind counts
-  // code written by hand: no codegen job, but a run, so no state rather than "not started"
-  assert.equal(stepStates({ originalCode: false, resources: [], jobs: [job('run', 'running')], targets: 1, actions: 1 })[4], undefined);
-  // original code: no analysis plan or code generation states; unreadable targets show none
-  const oc = stepStates({ originalCode: true, resources: [], jobs: [job('original_code_assist', 'failed')], targets: undefined });
-  assert.deepEqual([oc[1], oc[2], oc[3], oc[4]], [undefined, undefined, 'failed', undefined]);
-  console.log('Workflow step states passed.');
-}
-
 {
   const { usageText } = await load('src/renderer/repro/usage.ts');
   const { taskProgress } = await load('src/renderer/repro/wizard.ts');
@@ -1978,31 +1961,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('failed'), 'bad');
   assert.equal(toSidebarStageState('stopped'), 'need');
   assert.equal(toSidebarStageState('outdated'), 'stale');
-  const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
-  const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
-  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'unavailable', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
-  // Nothing below a stage that is out of date still shows how it ended, in either check; what runs or never ran does.
-  assert.deepEqual(withExtraction(['done', 'done', undefined, 'failed', undefined, 'failed', 'done'], { use: 'outdated', rerun: false }),
-    ['done', 'outdated', undefined, 'outdated', undefined, 'outdated', 'outdated']);
-  assert.deepEqual(withExtraction(['done', 'done', 'done', 'done', 'failed', 'running', 'todo'], { use: 'outdated', rerun: false }),
-    ['done', 'outdated', 'outdated', 'outdated', 'outdated', 'running', 'todo']);
-  // Once it took the change, only failures from before that are out of date.
-  const failedRun = ['done', 'done', 'done', 'done', 'done', 'failed', 'done'], took = { use: 'current', rerun: true, taken_at: '2026-01-02T00:00:00Z' };
-  const runAt = (created_at) => ({ type: 'run', created_at });
-  assert.equal(withExtraction(failedRun, took, [runAt('2026-01-01T00:00:00Z')])[5], 'outdated');
-  assert.deepEqual(withExtraction(failedRun, took, [runAt('2026-01-01T00:00:00Z'), runAt('2026-01-03T00:00:00Z')]).slice(5), ['failed', 'outdated']);
-  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
-  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
-  assert.deepEqual(withExtraction(ran), ran);
-  const madeOtherwise = (extraction, coding) => ({ tasks: { extraction: { outdated: extraction }, coding: { outdated: coding } } });
-  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation'), ['done', 'done', 'outdated', 'outdated', 'outdated', 'outdated', 'todo']);
-  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation', true)[1], 'outdated'); // its own targets
-  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'computational'), ['done', 'done', 'done', 'outdated', 'outdated', 'outdated', 'todo']);
-  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'recreation'), ran); // another check's
-  assert.deepEqual(withAiSettings(['done', 'done'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'outdated']);
-  assert.deepEqual(withAiSettings(['done', 'failed'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'failed']); // nothing above it changed
-  assert.deepEqual(withAiSettings(ran, null, 'recreation'), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
   const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
