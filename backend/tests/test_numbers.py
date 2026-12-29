@@ -149,6 +149,9 @@ def test_api_normalization_and_contradictions(client, pkg):
     r = client.patch(url + "/T001", json={"expected": ".170"})
     assert r.status_code == 200, r.text
     assert r.json()["item"]["printed"] == ".170" and r.json()["item"]["decimals"] == 3
+    r = client.patch(url + "/T001", json={"expected": "17.0%"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["item"]["printed"], r.json()["item"]["unit"]) == ("17.0", "%")
 
 
 def test_edited_operator_replaces_stored_comparator(client, pkg):
@@ -206,7 +209,20 @@ def test_type_transitions_clear_number_fields(client, pkg):
     assert client.patch(f"{url}/{tid}", json={"type": "table", "expected": "x"}).status_code == 422
 
 
+@pytest.mark.parametrize("fields", [
+    {"expected": "≤ 50.00 %†"},
+    {"expected": 50, "printed": "≤50.00%", "unit": None},
+    {"expected": "≤50.00%", "printed": "50.00", "unit": " "},
+])
+def test_printed_percent_supplies_a_missing_scalar_unit(fields):
+    t = Target(id="T001", type="number", description="share", unreferenced=True, note="test", **fields)
+    assert (t.unit, t.expected, t.printed, t.comparator, t.decimals) == ("%", 50, "50.00", "<=", 2)
+    assert Target.model_validate_json(t.model_dump_json()) == t
+
+
 def test_percentages():
+    explicit = Target(id="T001", type="number", description="change", expected="5%", unit="pp", unreferenced=True, note="test")
+    assert explicit.unit == "pp"
     for expected, value, unit, wanted in (("0.06", .0632, None, "unparsable"), ("0.06", .0632, "proportion", "deviation"),
                                           ("6.32", .0632, "proportion", "match"), ("81.8", 81.82, None, "match")):
         t = Target(id="T001", type="number", description="share", expected=expected, unit="%", unreferenced=True, note="test")
@@ -242,8 +258,9 @@ def test_a_table_that_lost_its_last_row_is_not_read_as_one_that_lost_its_header(
 
 def test_percent_scaling_applies_to_scalars_only():
     """A % unit scales a scalar's proportion; a table cell printed as a percentage is compared as written."""
-    scalar = Target(id="T001", type="number", description="share", expected="50%", unit="%", unreferenced=True, note="test")
+    scalar = Target(id="T001", type="number", description="share", expected="50%", unreferenced=True, note="test")
     assert compare_target(scalar, OutputResult(id="T001", value=0.5, unit="proportion"), CompareSettings()).status == "match"
+    assert compare_target(scalar, OutputResult(id="T001", value=0.5), CompareSettings()).status == "unparsable"
     table = Target(id="T002", type="table", description="shares", unreferenced=True, note="test", expected=[["Group", "Share"], ["A", "50%"]])
     assert compare_target(table, OutputResult(id="T002", table=[["Group", "Share"], ["A", 50]]), CompareSettings()).status == "match"
     assert compare_target(table, OutputResult(id="T002", table=[["Group", "Share"], ["A", 0.5]]), CompareSettings()).status == "deviation"

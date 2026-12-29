@@ -124,6 +124,7 @@ def number(printed, **kw):
 
 @pytest.mark.parametrize("printed,kw,value,unit,basis", [
     ("0.170", {}, 0.17, None, "exact"),
+    ("50%", {}, 0.5, "proportion", "exact"),
     ("2.67", {}, 2.675, None, "tie"),
 ])
 def test_number_basis(printed, kw, value, unit, basis):

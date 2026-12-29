@@ -83,6 +83,11 @@ def normalize_number(data: dict[str, Any]) -> dict[str, Any]:
     decimals = -parsed.quantum if parsed.quantum <= 0 else None
     if data.get("decimals") is not None and data["decimals"] != decimals:
         raise PydanticCustomError("target_contradiction", "decimals contradict the printed precision")
+    # Either input can carry the unit. Once normalized, neither numeric field retains the sign.
+    unit = data.get("unit")
+    if unit is None or (isinstance(unit, str) and not unit.strip()):
+        if any(isinstance(token, str) and "%" in token for token in (expected, printed)):
+            data["unit"] = "%"
     data.update(printed=parsed.token, expected=float(parsed.value), decimals=decimals,
                 comparator=None if comparator == "=" else comparator)
     return data
