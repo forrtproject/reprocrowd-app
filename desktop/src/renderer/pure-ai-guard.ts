@@ -30,6 +30,9 @@ export const PURE_AI_VOIDING_LABEL = {
   manualRun: "run the analysis by hand",
   originalCodeAssistant: "run the original-code assistant",
   manualRevision: "open a manual revision",
+  reportEdit: "create the report with different comparison settings",
+  providersEdit: "change the AI settings for this reproduction",
+  restart: "start another automated pass",
   inputsEdit: "change study inputs",
 } as const;
 

@@ -18,7 +18,7 @@ from .package import Package, sha256_file, slug
 from .schemas.common import now
 from .converters import CONVERTERS
 from .schemas.manifest import CheckResult, ConvertedOrigin, DocumentRole, FulltextMeta, LocalOrigin, Resource, UploadOrigin, UrlOrigin
-from .uploads import copy_limited, upload_name
+from .uploads import check_upload_size, copy_limited, upload_name
 
 
 def _stem(filename: str) -> str:
@@ -93,8 +93,14 @@ def add_local(pkg: Package, path: str, name: str | None = None, role: DocumentRo
         raise ApiError(403, "path_not_allowed", f"{src} is outside the configured allowed_roots")
     if not src.is_file():
         raise ApiError(400, "not_a_file", f"{src} is not a readable file")
+    check_upload_size(src.stat().st_size)
     tmp = _incoming(pkg)
-    shutil.copyfile(src, tmp)
+    try:
+        shutil.copyfile(src, tmp)
+        check_upload_size(tmp.stat().st_size)  # the source may have grown while being copied
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return _accept(pkg, tmp, src.name, LocalOrigin(path=src.name), name, role)
 
 

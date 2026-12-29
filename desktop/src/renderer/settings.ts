@@ -190,7 +190,8 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
   let savingIsolation: "sandbox" | "scope" | undefined;
   let isolationChanged = false;
   let isolationSeq = 0;
-  const rawConfigEdited = () => rawConfig.value !== cfg.backendConfig.replace(/\r\n?/g, "\n");
+  const savedConfigText = () => cfg.backendConfig.replace(/\r\n?/g, "\n");
+  const rawConfigEdited = () => rawConfig.value !== savedConfigText();
   const showIsolation = () => {
     const controls = sandboxControls(isolation);
     if (savingIsolation !== "sandbox") enforce.checked = controls.checked;
@@ -444,27 +445,28 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
       const repo = q<HTMLInputElement>("[name=ghrepo]").value.trim();
       if (repo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`“${repo}” isn't a GitHub repository (owner/name).`);
       const token = q<HTMLInputElement>("[name=ztoken]").value.trim();
-      const becfg = q<HTMLTextAreaElement>("[name=becfg]").value;
+      const becfg = rawConfig.value;
+      const previous = savedConfigText();
       const commands = { editorCmd: q<HTMLInputElement>("[name=editor]").value.trim(), backendCmd: q<HTMLInputElement>("[name=becmd]").value.trim() };
       const nextSandbox = server() === "sandbox";
       const nextCommunity = q<HTMLInputElement>("[name=zcommunity]").value.trim();
       // New commands are confirmed for the whole save first: declining changes nothing.
-      await host.confirmSettings(commands, becfg !== cfg.backendConfig ? becfg : undefined);
+      await host.confirmSettings(commands, becfg !== previous ? becfg : undefined);
       if (
         settingsRequireRestart(
-          { backendCmd: cfg.backendCmd, backendConfig: cfg.backendConfig, zenodo: { sandbox: cfg.zenodo.sandbox, community: cfg.zenodo.community } },
+          { backendCmd: cfg.backendCmd, backendConfig: previous, zenodo: { sandbox: cfg.zenodo.sandbox, community: cfg.zenodo.community } },
           { backendCmd: commands.backendCmd, backendConfig: becfg, zenodo: { sandbox: nextSandbox, community: nextCommunity } },
         ) &&
         !(await confirmRestartIfBusy())
       ) {
         return;
       }
-      if (token) await host.setZenodoToken(server(), token);
-      if (becfg !== cfg.backendConfig) {
+      if (becfg !== previous) {
         await host.saveBackendConfig(becfg);
         cfg.backendConfig = becfg;
         configSaved = true;
       }
+      if (token) await host.setZenodoToken(nextSandbox ? "sandbox" : "zenodo", token);
       const nextWarnVoidPureAi = q<HTMLInputElement>("[name=warnVoidPureAi]").checked;
       await host.setConfig({
         packagesRoot: q<HTMLInputElement>("[name=root]").value.trim(),

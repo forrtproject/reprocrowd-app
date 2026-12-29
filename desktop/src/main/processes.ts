@@ -85,18 +85,24 @@ export function spawnDetached(argv: string[], cwd: string) {
 
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/** cmd /s /k strips the outer quotes. Preserve the quotes around each argument, including the executable. */
+export function windowsTerminalArgs(argv: string[]): string[] {
+  const command = argv.map((arg) => `"${arg}"`).join(" ");
+  return ["/d", "/c", "start", '""', "cmd", "/d", "/s", "/k", `"${command}"`];
+}
+
 /** Run a command in a new, visible terminal window (for interactive CLI steps such as a login). The window stays
  * open when the command ends, so its last message can be read. False if no terminal could be found. */
 export function openInTerminal(argv: string[], cwd: string): boolean {
   const env = { ...process.env, PATH: searchPath() };
   const start = (exe: string, args: string[]) => {
-    const child = spawn(exe, args, { cwd, detached: true, stdio: "ignore", env });
+    const child = spawn(exe, args, { cwd, detached: true, stdio: "ignore", env, windowsVerbatimArguments: process.platform === "win32" });
     child.on("error", () => {});
     child.unref();
     return true;
   };
   if (process.platform === "win32") {
-    return start("cmd.exe", ["/c", "start", "", "cmd", "/k", argv.map((a) => `"${a}"`).join(" ")]);
+    return start("cmd.exe", windowsTerminalArgs(argv));
   }
   const line = argv.map(shQuote).join(" ");
   if (process.platform === "darwin") {
