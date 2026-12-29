@@ -24,9 +24,9 @@
     "test:providers": "cd ../backend && uv run python tests/conformance/runner.py"
   },
   "devDependencies": {
-    "@fontsource/domine": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
-    "@fontsource/source-sans-3": "^5.3.1",
+    "@fontsource/domine": "^6.0.1",
+    "@fontsource/jetbrains-mono": "^6.0.1",
+    "@fontsource/source-sans-3": "^6.0.1",
     "@types/node": "^26.6.6",
     "electron": "^45.3.1",
     "electron-builder": "^26.18.0",
@@ -34,7 +34,7 @@
     "playwright-core": "^1.65.0",
     "smol-toml": "^1.9.1",
     "typescript": "^7.0.2",
-    "vite": "^6.4.6"
+    "vite": "^8.4.6"
   },
   "desktopName": "reprocrowd.desktop",
   "dependencies": {
