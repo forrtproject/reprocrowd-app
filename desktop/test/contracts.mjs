@@ -2002,6 +2002,43 @@ console.log('Activity log, problem reports and banner texts passed.');
   console.log('Publication, shutdown, and settings safety contracts passed.');
 }
 {
+  // Resume requests bind execution consent to the reviewed pass identity and updated_at timestamp.
+  const { buildAutomationRequest } = await load('src/renderer/repro/automation.ts');
+  const baseOpts = {
+    allow: true,
+    mode: 'full',
+    extractionOnly: false,
+    originalCode: false,
+    template: '',
+    scriptTemplate: null,
+    targetsRecipe: '',
+    actionsRecipe: '',
+    selectPassages: true,
+    linkSameResults: true,
+    findStepSettings: true,
+    findMainClaims: true,
+    compareFigures: false,
+    maxRevisions: 2,
+    extraction: null,
+  };
+  const state = {
+    started_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:01:00Z',
+    problem: { code: 'execution_consent_required' },
+  };
+  const resumeBody = buildAutomationRequest({ ...baseOpts, action: 'resume', state });
+  assert.equal(resumeBody.action, 'resume');
+  assert.equal(resumeBody.allow_execution, true);
+  assert.equal(resumeBody.expected_started_at, '2026-01-01T00:00:00Z');
+  assert.equal(resumeBody.expected_updated_at, '2026-01-01T00:01:00Z');
+
+  const startBody = buildAutomationRequest({ ...baseOpts, action: 'start', state: null });
+  assert.equal(startBody.action, 'start');
+  assert.equal(startBody.expected_started_at, undefined);
+  assert.equal(startBody.expected_updated_at, undefined);
+  console.log('Automation resume consent binding contracts passed.');
+}
+{
   // Finding 12: cancel before paper extraction registers on backend must abort launch,
   // and cancel after start retries briefly when the backend has not yet claimed the slot.
   const { ExtractionRunGuard } = await load('src/renderer/paper-home.ts');

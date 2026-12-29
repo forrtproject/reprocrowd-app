@@ -1610,7 +1610,7 @@ def get_automation(pkg: Pkg):
                       "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
                       "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
-          responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
+          responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stale", "automation_stopping", "job_running", "unknown_template"))
 def post_automation(pkg: ExtractionPkg, body: automation.AutomationRequest, breaking: Breaking = False):
     return automation.submit(pkg, body, breaking=breaking)
 
