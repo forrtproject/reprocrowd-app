@@ -110,12 +110,12 @@ def test_package_paths_refuse_control_characters_and_drives(tmp_path):
             p.path(bad)
 
 
-def test_resource_paths_are_not_urls():
-    """Issue #91: validation would fetch a URL resource, so a package could make the app request any address."""
+@pytest.mark.parametrize("path", ["http://192.168.1.1/admin", "code/./x.txt", "code//x.txt", "./x.txt", "code/"])
+def test_resource_paths_must_be_canonical_and_local(path):
+    """Aliases bypass manifest uniqueness and validation would fetch a URL resource."""
     from pydantic import ValidationError
     from reprocrowd.schemas.manifest import Resource
 
-    path = "http://192.168.1.1/admin"
     base = {"name": "x", "type": "file", "format": "csv", "mediatype": "text/csv", "bytes": 1, "hash": "sha256:" + "0" * 64,
             "reprocrowd": {"kind": "output", "added_at": "2026-01-01T00:00:00Z"}}
     with pytest.raises(ValidationError, match="not a package-relative path"):
@@ -123,3 +123,4 @@ def test_resource_paths_are_not_urls():
     with pytest.raises(ValidationError, match="not a package-relative path"):
         Resource.model_validate(base | {"path": "outputs/x.csv", "jsonSchema": path})
     assert Resource.model_validate(base | {"path": "outputs/notes:2.csv"}).path == "outputs/notes:2.csv"
+    assert Resource.model_validate(base | {"path": "code/x.txt", "jsonSchema": "schemas/x.json"}).path == "code/x.txt"
