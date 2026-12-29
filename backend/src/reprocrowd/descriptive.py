@@ -703,7 +703,10 @@ def staleness(pkg: Package, saved: Descriptive | None = None) -> tuple[bool, str
     except ApiError as e:
         return True, f"the stored descriptive check is out of date ({e.message})"
     if same_basis(saved.basis, current):
-        return False, None
+        from . import ai_settings
+
+        why = ai_settings.outdated(pkg, ("descriptive",))
+        return bool(why), f"the stored descriptive check is out of date ({why})" if why else None
     reasons: list[str] = []
     if saved.basis.policy != current.policy:
         reasons.append("the descriptive assessment policy changed")

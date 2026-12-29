@@ -202,7 +202,7 @@ def test_cli_settings_restriction(client, pkg, monkeypatch):
         monkeypatch.setitem(settings().agent_profiles, name, _default_agents()[name])
     # OpenCode ships without a model and effort (the user's providers decide them); runs need both.
     settings().agent_profiles["opencode"] = settings().agent_profiles["opencode"].model_copy(update={"model": "deepseek/deepseek-v4-pro", "effort": "high"})
-    monkeypatch.setitem(settings().agent_profiles, "bare", _default_agents()["opencode"].model_copy(update={"no_exec_env": {}}))
+    monkeypatch.setitem(settings().agent_profiles, "bare", _default_agents()["opencode"].model_copy(update={"no_exec_env": {}, "model": "m", "effort": "high"}))
     ready_package(client, pkg)
     p = f"/v1/packages/{pkg}"
     codex = client.post(p + "/jobs:preview", json={"type": "codegen", "profile": "codex", "allow_exec": False}).json()

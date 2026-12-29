@@ -878,11 +878,13 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             assert f"<code>{key}</code>" in html and f'href="#target-{key}"' not in html
         payload["false_assurance_flags"][0]["target_ids"] = ["T001"]
         _custom_profile(monkeypatch, "unprefixed", payload)
-        assert client.put(p + "/interpretation", json={"profile": "unprefixed"}).status_code == 422
+        assert client.put(p + "/interpretation?breaking=true", json={"profile": "unprefixed"}).status_code == 422
         evidence[0]["locator"] = "T001"
         _custom_profile(monkeypatch, "ambiguous", payload)
-        assert client.put(p + "/interpretation", json={"profile": "ambiguous"}).status_code == 422
+        assert client.put(p + "/interpretation?breaking=true", json={"profile": "ambiguous"}).status_code == 422
     assert before == [p.read_bytes() for p in fixed]
+    assert client.get(p + "/interpretation").json()["stale"]  # the paper's AI settings now name the last profile
+    assert client.patch(p + "/ai-settings", json={"tasks": {"interpretation": {"profile": "joint"}}}).json()["outdated"] == []
 
     # The desktop asks for both tracks in parallel. A busy check is not a change in either basis.
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -928,7 +930,7 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
     check_save(p + "/interpretation", req, a, interpretation.llm, "run", interpretation.llm.run)
     # Return the same methods finding so both interpretations should still be current.
     saved = descriptive.get(a)
-    check_save(f"/v1/packages/{a.id}/descriptive", {"profile": "joint"}, b, descriptive, "_generate_single", lambda *args, **kwargs: saved)
+    check_save(f"/v1/packages/{a.id}/descriptive", {}, b, descriptive, "_generate_single", lambda *args, **kwargs: saved)
     assert not client.get(p + "/interpretation").json()["stale"]
 
     # A stale execution result must disappear from the other prompt even while Descriptive stays current.

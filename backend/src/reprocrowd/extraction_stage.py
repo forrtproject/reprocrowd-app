@@ -23,7 +23,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import Field
 
-from . import curation, extractions, history, jobs, locks, main_claims, package_provenance, paper_export, papers, passages, recipes, same_results, scripts, versions
+from . import ai_settings, curation, extractions, history, jobs, locks, main_claims, package_provenance, paper_export, papers, passages, recipes, same_results, scripts, versions
 from .curation import Curation
 from .errors import ApiError, conflict, invalid, not_found
 from .package import Package, atomic_write, dump_json, sha256_file
@@ -101,10 +101,16 @@ def select_passages(pkg: Package, extraction: str, ask: Asking) -> passages.Chos
     return passages.select(pkg, extraction, profile=ask.profile, model=ask.model, cancel=ask.cancel)
 
 
-def extract(cur: Curation, extraction: str, chosen: passages.Chosen | None, ask: Asking, *, recipe: str | None = None) -> list[str]:
-    """Extract the items from the chosen passages and save them. Returns warnings."""
+def extract(cur: Curation, extraction: str, chosen: passages.Chosen | None, ask: Asking, *, recipe: str | None = None,
+            replaces: list[str] | None = None) -> list[str]:
+    """Extract the items from the chosen passages and save them. ``replaces``: the runs left out once that found something. Returns warnings."""
     result, sha256, warnings = passages.read(cur, extraction, chosen, profile=ask.profile, model=ask.model, cancel=ask.cancel, recipe=recipe)
+    before = {r.id for r in cur.load().llm_runs}
     cur._save_run(result, extraction, result.scope, sha256, ask.cancel)
+    if replaces and not any(r.entries for r in cur.load().llm_runs if r.id not in before):
+        return [*warnings, f"Found no usable {cur.spec.kind} with the new AI settings, so the earlier ones are still used."]
+    for run_id in replaces or []:
+        cur.patch_run(run_id, True, ai_settings.REPLACED)
     return warnings
 
 
@@ -229,7 +235,8 @@ def start_accepting() -> None:
 
 
 def run(pkg: Package, options: Options, cancel: Event | None = None) -> ExtractionRun:
-    """Extract what is missing, and return when it is done. A part that still fits is kept, so running it again resumes a stopped run."""
+    """Extract what is missing, and return when it is done. A part that still fits is kept, so running it again resumes a stopped run.
+    Targets that were made with other AI settings are extracted anew."""
     recipes.get(options.targets_recipe, "targets")  # an unknown recipe is refused before any call
     from . import shared_extraction  # avoid import cycles
 
@@ -279,7 +286,8 @@ def run_steps(pkg: Package, options: Options, ask: Asking,
     warnings: list[str | None] = []
     cur = Curation(pkg, "targets")
     go_on()
-    fresh = is_fresh(cur)
+    old = ai_settings.superseded(pkg, "targets", options.llm_profile, options.llm_model)
+    fresh = is_fresh(cur) or bool(old)
     stage("passages" if fresh and options.select_passages else "targets")
     if fresh:
         extraction = source(pkg, options.extraction)
@@ -289,7 +297,7 @@ def run_steps(pkg: Package, options: Options, ask: Asking,
             stage("targets")
         warnings.append(chosen.warning if chosen else None)
         go_on()
-        warnings += extract(cur, extraction, chosen, ask, recipe=options.targets_recipe)
+        warnings += extract(cur, extraction, chosen, ask, recipe=options.targets_recipe, replaces=old)
     else:
         warnings.append(kept_targets_warning(cur, options.targets_recipe))
     require_items(cur, fresh=fresh)

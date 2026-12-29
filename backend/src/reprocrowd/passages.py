@@ -9,8 +9,8 @@ without, with a reason. The code decides what follows from that:
 - passages left out for targets that print numbers get one limited extraction of their own afterwards.
 
 What each extraction was shown, and what was left out why, is recorded with its run (``LlmRun.request["shown"]``). The selection itself
-is kept in ``jobs/passages/selection.json`` (local, never archived), bound to the text and the recipe, so a resumed workflow
-doesn't ask again.
+is kept in ``jobs/passages/selection.json`` (local, never archived), bound to the text, the recipe and the AI settings it was
+made with, so a resumed workflow doesn't ask again.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, recipes
+from . import ai_settings, llm, recipes
 from .curation import Curation
 from .errors import ApiError, conflict
 from .extractions import Scope, backmatter_sections, listing_with_ids
@@ -89,7 +89,7 @@ def select(pkg: Package, extraction: str, *, profile: str | None = None, model: 
     call = None
     try:
         selection = _load(pkg, extraction, resource.hash, recipe.digest())
-        if selection is None:
+        if selection is None or not ai_settings.made_with(pkg, selection.call, profile, model):
             prompt = llm.render(recipe.prompt, {"document": document, "schema": recipe.schema_text, "instructions": ""}, required=("document", "schema"))
             # Recorded as a call for targets, whose recipe says what it was: a task of its own would make every existing package read-only.
             made = llm.run(pkg, "targets", prompt, profile_name=profile, instructions="", recipe=recipe.use(), schema=recipe.schema, model=model, cancel=cancel)

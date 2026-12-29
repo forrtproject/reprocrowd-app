@@ -99,7 +99,7 @@ def _check_response(response: httpx.Response) -> None:
         extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
         if extra:
             typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
-        if p.get("code") == "extraction_in_use":
+        if p.get("code") in ("extraction_in_use", "ai_settings_in_use"):
             typer.echo("To change it anyway, repeat the command with --breaking.", err=True)
     except ValueError:
         typer.echo(f"error {response.status_code}: {response.text}", err=True)
@@ -187,6 +187,36 @@ def validate(pkg: str):
     report = call("GET", f"/packages/{pkg}/validation")
     out(report)
     raise typer.Exit(0 if report["valid"] else 1)
+
+
+# ---------- AI settings ----------
+
+ai = typer.Typer(help="The AI settings of a reproduction: one set for a paper and all its checks. They follow the service's defaults until something "
+                      "runs, which fixes them.", no_args_is_help=True)
+app.add_typer(ai, name="ai")
+_TASK = typer.Argument(..., help="extraction, coding, interpretation or descriptive")
+
+
+@ai.command("show")
+def ai_show(pkg: str):
+    """The profile, model and effort of each task, what was made with them, and what is out of date because they changed since."""
+    out(call("GET", f"/packages/{pkg}/ai-settings"))
+
+
+@ai.command("set")
+def ai_set(pkg: str, task: str = _TASK, profile: Optional[str] = typer.Option(None, help="rc agents lists them for coding, rc profiles for the other tasks"),
+           model: Optional[str] = typer.Option(None, help="override the profile's model"),
+           breaking: bool = typer.Option(False, "--breaking", help="also when that puts results out of date")):
+    """Choose the profile, the model or both for one task. Work under way keeps the settings it started with."""
+    if not profile and not model:
+        raise typer.BadParameter("name a --profile, a --model or both; rc ai reset takes the default")
+    out(call("PATCH", f"/packages/{pkg}/ai-settings", {"tasks": {task: {"profile": profile, "model": model}}}, params=_meant(breaking)))
+
+
+@ai.command("reset")
+def ai_reset(pkg: str, task: str = _TASK, breaking: bool = typer.Option(False, "--breaking", help="also when that puts results out of date")):
+    """Take the service's default for one task."""
+    out(call("PATCH", f"/packages/{pkg}/ai-settings", {"tasks": {task: None}}, params=_meant(breaking)))
 
 
 # ---------- packages ----------
@@ -429,6 +459,7 @@ def input_rm(pkg: str, name: Optional[str] = typer.Argument(None),
 
 _BREAKING_HELP = "change the paper's extraction although checks use it, which puts them out of date (rc extraction shared PKG lists them)"
 _BREAKING = typer.Option(False, "--breaking", help=_BREAKING_HELP)
+_AI_BREAKING = typer.Option(False, "--breaking", help="change the AI settings although results were made with them, which puts those out of date (rc ai show PKG lists them)")
 
 
 def _meant(breaking: bool) -> dict[str, bool] | None:
@@ -440,6 +471,7 @@ def _meant(breaking: bool) -> dict[str, bool] | None:
 def curation_commands(kind: str) -> typer.Typer:
     noun = kind[:-1]
     breaking_ = typer.Option(False, "--breaking", help=_BREAKING_HELP, hidden=kind != "targets")
+    runs_breaking = breaking_ if kind == "targets" else _AI_BREAKING
     t = typer.Typer(help=f"{kind.capitalize()}: manual, LLM-extracted, editable without losing the LLM version.", no_args_is_help=True)
 
     @t.command("list", help=f"Effective {kind} (manual + enabled LLM entries with edits), or the raw stored file.")
@@ -481,7 +513,7 @@ def curation_commands(kind: str) -> typer.Typer:
                  item: list[str] = typer.Option([], help="sentence/figure/table id, repeatable"), instructions: str = "",
                  prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None,
                  recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/inland-slate-thistle' if kind == 'targets' else 'actions/mossy-lantern'}"),
-                 breaking: bool = breaking_):
+                 breaking: bool = runs_breaking):
         body = {"extraction": extraction, "scope": {"sections": section, "items": item}, "instructions": instructions,
                 "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe is not None else {})
         out(call("POST", f"/packages/{pkg}/{kind}/runs", body, params=_meant(breaking), timeout=LLM_TIMEOUT))
@@ -642,9 +674,9 @@ def step_settings_show(pkg: str):
 
 @sts.command("find")
 def step_settings_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
-                       model: Optional[str] = typer.Option(None, help="override the profile's model")):
+                       model: Optional[str] = typer.Option(None, help="override the profile's model"), breaking: bool = _AI_BREAKING):
     """Ask a model, with the paper's results hidden from it. Keeps what you decided."""
-    out(call("POST", f"/packages/{pkg}/step-settings", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+    out(call("POST", f"/packages/{pkg}/step-settings", {"llm_profile": profile, "llm_model": model}, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @sts.command("add")
@@ -785,9 +817,9 @@ def summarize(job: dict) -> None:
         typer.echo(f"error: {job['error']}", err=True)
 
 
-def start_job(pkg: str, body: dict, follow_: bool) -> None:
+def start_job(pkg: str, body: dict, follow_: bool, breaking: bool = False) -> None:
     """Start a job; print it, or follow it to its end (exit code 1 unless it succeeds)."""
-    job = call("POST", f"/packages/{pkg}/jobs", body, timeout=300)
+    job = call("POST", f"/packages/{pkg}/jobs", body, params=_meant(breaking), timeout=300)
     if not follow_:
         out(job)
         return
@@ -803,10 +835,10 @@ def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent pr
             exec_: bool = typer.Option(True, "--exec/--no-exec", help="let the agent run the analysis"),
             instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends"),
             blind: bool = typer.Option(True, "--blind/--no-blind", help="first attempt: withhold the expected values from the agent "
-                                       "(--no-blind is recorded as not blinded; revisions are never blinded)")):
+                                       "(--no-blind is recorded as not blinded; revisions are never blinded)"), breaking: bool = _AI_BREAKING):
     """Let the coding agent implement the master script's TODO(LLM): markers (a job)."""
     job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions,
-                                                 "blind": blind}, timeout=300)
+                                                 "blind": blind}, params=_meant(breaking), timeout=300)
     if not follow_:
         out(job)
         return
@@ -1126,9 +1158,10 @@ def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="orig
 @oc.command("assist")
 def original_code_assist(pkg: str, profile: Optional[str] = typer.Option(None, help="agent profile (rc agents)"), model: Optional[str] = typer.Option(None),
                          allow_install: bool = typer.Option(False, "--allow-install", help="let the agent run commands to install packages (outside the sandbox)"),
-                         instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends")):
+                         instructions: str = "", follow_: bool = typer.Option(True, "--follow/--detach", help="print progress until the agent ends"),
+                         breaking: bool = _AI_BREAKING):
     """Let a coding agent find what stops the authors' code, and propose repairs and translations for you to review (a job)."""
-    start_job(pkg, {"type": "original_code_assist", "profile": profile, "model": model, "allow_install": allow_install, "instructions": instructions}, follow_)
+    start_job(pkg, {"type": "original_code_assist", "profile": profile, "model": model, "allow_install": allow_install, "instructions": instructions}, follow_, breaking)
 
 
 @oc.command("approve-port")
@@ -1906,10 +1939,11 @@ app.add_typer(interp, name="interpret")
 def interpret_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
                   model: Optional[str] = typer.Option(None, help="override the profile's model"),
                   audience: Optional[str] = typer.Option(None, help="readers (default), authors or reviewers. Omit with --prompt-file."),
-                  instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
+                  instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"),
+                  breaking: bool = _AI_BREAKING):
     """Interpret this paper’s current checks together. A Descriptive check also works without a report."""
     body = {"audience": audience, "profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
-    out(call("PUT", f"/packages/{pkg}/interpretation", body, timeout=LLM_TIMEOUT))
+    out(call("PUT", f"/packages/{pkg}/interpretation", body, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @interp.command("preview")
@@ -1986,11 +2020,11 @@ def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="
                     model: Optional[str] = typer.Option(None, help="override the profile's model"),
                     instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"),
                     paper_budget: Optional[int] = typer.Option(None, help=_PAPER_BUDGET_HELP),
-                    code_budget: Optional[int] = typer.Option(None, help=_CODE_BUDGET_HELP)):
+                    code_budget: Optional[int] = typer.Option(None, help=_CODE_BUDGET_HELP), breaking: bool = _AI_BREAKING):
     """Run or replace the Descriptive reproducibility check (descriptive.json) and update report.html if current."""
     body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file),
             "paper_budget": paper_budget, "code_budget": code_budget}
-    out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
+    out(call("PUT", f"/packages/{pkg}/descriptive", body, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @desc_cli.command("preview")

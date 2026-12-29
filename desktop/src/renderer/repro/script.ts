@@ -498,7 +498,7 @@ export class OriginalCodeStep implements Step {
   }
 
   private assistHtml(disabled: string, updating: boolean) {
-    const provider = taskProvider(this.profiles, this.w.app.state.providers, "coding");
+    const provider = taskProvider(this.profiles, this.w.app.ai(), "coding");
     const p = provider.selected;
     const j = this.assist.job;
     const editingUnsupported = p?.exec_restriction === "unsupported" && !this.allowInstall;
@@ -529,7 +529,6 @@ export class OriginalCodeStep implements Step {
   }
 
   private bindAssist(body: HTMLElement) {
-    const provider = taskProvider(this.profiles, this.w.app.state.providers, "coding");
     const allow = $<HTMLInputElement>("#oc-allow-install", body);
     const instructions = $<HTMLTextAreaElement>("#oc-agent-instructions", body);
     allow.addEventListener("change", () => { this.allowInstall = allow.checked; this.w.draw(); });
@@ -542,7 +541,7 @@ export class OriginalCodeStep implements Step {
     });
     instructions.addEventListener("input", () => { this.instructions = instructions.value; });
     const request = (): OriginalCodeAssistJobCreate => ({
-      type: "original_code_assist", ...provider.request, allow_install: allow.checked, instructions: instructions.value.trim(),
+      type: "original_code_assist", ...taskProvider(this.profiles, this.w.app.ai(), "coding").request, allow_install: allow.checked, instructions: instructions.value.trim(),
     });
     const preview = (req: OriginalCodeAssistJobCreate) => this.w.pkg.post<PromptPreview>("/jobs:preview", req);
     const commandAccess = "Command access to install packages and inspect availability (outside the sandbox)";

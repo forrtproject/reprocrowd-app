@@ -1,7 +1,7 @@
 // What the route in the header shows for each workflow step, from what the package records: files present, items
 // curated, and the last job of each kind. A step whose state isn't recorded anywhere (e.g. the lookup mappings of an
 // original-code package) shows none rather than a guess. Each state has an icon and a word, not only a colour.
-import type { AutomationStage, Job, JobStatus, SharedExtraction } from "../types";
+import type { AiSettings, AutomationStage, Job, JobStatus, SharedExtraction } from "../types";
 
 export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
 
@@ -30,6 +30,14 @@ function lastJob(jobs: Job[], type: Job["type"]): StepState {
 export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun">): (StepState | undefined)[] {
   const from = shared?.use === "outdated" ? 1 : shared?.rerun ? 5 : Infinity;
   return states.map((st, k) => (k >= from && (k === 1 || st === "done") ? "outdated" : st));
+}
+
+/** The stages from the first one that was made with other AI settings than the reproduction has now lose their tick. `ownTargets`: the check has
+ * targets of its own, from before checks shared an extraction. */
+export function withAiSettings(states: (StepState | undefined)[], ai: Pick<AiSettings, "tasks"> | null, section: "extraction" | "computational" | "recreation", ownTargets = false) {
+  const from = Math.min(ai?.tasks.extraction.outdated.includes(section) ? (section === "extraction" || ownTargets ? 1 : 2) : Infinity,
+    ai?.tasks.coding.outdated.includes(section) ? (section === "computational" ? 3 : 4) : Infinity);
+  return states.map((st, k) => (k >= from && st === "done" ? "outdated" : st));
 }
 
 const count = (n: number | undefined): StepState | undefined => (n === undefined ? undefined : n > 0 ? "done" : "todo");

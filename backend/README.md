@@ -114,7 +114,7 @@ rc automation discard phacking                       # forget a stopped pass and
 
 `--mode full` proceeds through the workflow without a target-review pause. Analysis execution requires
 `--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
-remembers the source, template and profiles, and accepts new choices on resume.
+remembers the source and template, and accepts new choices on resume.
 
 Computational starts with the paper and the authors' inputs. Self-contained scripts need no separate data file. It freezes the targets, scans the inputs and invokes the
 editing-only assistant up to three times to configure scripts, repair or translate them, and fix mappings against

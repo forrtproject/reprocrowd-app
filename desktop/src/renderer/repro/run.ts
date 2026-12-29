@@ -370,9 +370,8 @@ export class RunStep implements Step {
 
   /** Images need a profile that takes them, which only the Codex CLI is known to do: the one chosen for LLM steps, or the first. */
   private async compareFigures() {
-    const st = this.w.app.state;
     const profiles = (await host.service<LlmProfile[]>("/v1/llm-profiles")).filter((p) => p.available && cliOf(p.argv) === "codex" && p.argv[1] === "exec");
-    const provider = taskProvider(profiles, st.providers, "extraction");
+    const provider = taskProvider(profiles, this.w.app.ai(), "extraction");
     const profile = provider.selected ?? profiles.find((p) => p.effort === "high") ?? profiles[0];
     const model = provider.selected ? provider.request.model : undefined;
     if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in."));

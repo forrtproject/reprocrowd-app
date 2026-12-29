@@ -36,8 +36,9 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, shared_extraction, usage, verdict, versions, writer
+from .. import ai_settings, attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, shared_extraction, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
+from .. import config
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -270,8 +271,16 @@ def _builds_on_targets(request: Request) -> bool:
 
 AnyPkg = Annotated[Package, Depends(get_any_pkg)]
 Pkg = Annotated[Package, Depends(get_pkg)]
-Breaking = Annotated[bool, Query(description="Change the paper's extraction even though checks use it, which puts them out of date. Without it, "
-                                             "such a change is refused (`extraction_in_use`).")]
+Breaking = Annotated[bool, Query(description="Go ahead with a change that puts results out of date: of the paper's extraction while checks use it "
+                                             "(refused as `extraction_in_use` without this), or of AI settings that results were made with (`ai_settings_in_use`), "
+                                             "which naming another profile or model also is.")]
+AI_ERRORS = ("ai_settings_in_use", "ai_settings_invalid", "ai_profile_changed")
+
+
+def _ai(body: Any, choice: tuple[str | None, str | None]) -> Any:
+    """The request with the profile and model of the reproduction's AI settings (``ai_settings.use`` or ``peek``)."""
+    prefix = "llm_" if "llm_profile" in type(body).model_fields else ""
+    return body.model_copy(update={f"{prefix}profile": choice[0], f"{prefix}model": choice[1]})
 
 
 def get_extraction_pkg(p: Pkg, breaking: Breaking = False) -> Package:
@@ -412,6 +421,33 @@ def llm_profiles():
             for n, p in cfg.llm_profiles.items()]
 
 
+@api.post("/profiles:reload", tags=["service"], status_code=204, summary="Read the profiles in the configuration file again",
+          description="For a client that edited the configuration file: takes its LLM and agent profiles and their defaults without a restart. Other "
+                      "settings keep the values the service started with. Running work goes on with the profile it started with.",
+          responses=errors("profiles_removed", "config_invalid"))
+def reload_profiles():
+    try:
+        config.reload_profiles()
+    except ValueError as e:
+        raise conflict("config_invalid", f"The configuration can't be used: {e}") from e
+
+
+@api.get("/packages/{pkg}/ai-settings", tags=["packages"], response_model=ai_settings.AiSettings, summary="The AI settings of the reproduction",
+         description="One set for a paper and all its checks, whichever of its packages is asked. Until something runs it follows the service's "
+                     "default profiles, except for tasks someone chose a profile for. The first run fixes it.",
+         responses=errors("ai_settings_invalid"))
+def get_ai_settings(pkg: Pkg):
+    return ai_settings.view(pkg)
+
+
+@api.patch("/packages/{pkg}/ai-settings", tags=["packages"], response_model=ai_settings.AiSettings, summary="Change the AI settings of the reproduction",
+           description="Only the tasks named. `null` takes the service's default. What was made with other settings is out of date until it is made "
+                       "again, or the settings are changed back. Work under way keeps the settings it started with.",
+           responses=errors(*AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+def patch_ai_settings(pkg: Pkg, body: M.AiSettingsPatch, breaking: Breaking = False):
+    return ai_settings.change(pkg, {task: (c.profile, c.model) if c else None for task, c in body.tasks.items()}, breaking=breaking)
+
+
 @api.get("/converters", tags=["service"], response_model=list[M.ConverterView], summary="PDF converters and whether they are configured")
 def list_converters():
     from ..converters import CONVERTERS
@@ -486,7 +522,7 @@ def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction
 @api.post("/papers/extraction", tags=["papers"], response_model=extraction_stage.ExtractionRun,
           responses=errors("extraction_in_use", "not_found", "path_not_allowed", "paper_invalid", "source_missing", "source_ambiguous", "targets_empty",
                            "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping",
-                           "job_running", "extraction_changed", "unknown_profile", "model_missing", "model_not_passed", "effort_missing",
+                           "job_running", "extraction_changed", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing",
                            "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid",
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def extract_paper(path: Annotated[str, Query(min_length=1)], body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest),
@@ -760,7 +796,7 @@ def delete_fulltext(pkg: Pkg, name: str):
 
 # ---------- extractions ----------
 
-EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed",
+EXTRACTION_ERRORS = errors("not_found", "not_parseable", "parse_failed", "extraction_exists", "in_use", "no_sources", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed",
                            "llm_call_failed", "llm_timeout", "llm_output_invalid")
 
 
@@ -772,7 +808,9 @@ def _llm_preview(prompt: str, profile: str | None, *, read_files: bool = False, 
 def _make_extraction(pkg: Package, body, name: str | None, replace: bool) -> Resource:
     if isinstance(body, M.ExtractionParse):
         return extractions.parse(pkg, body.fulltext, name, replace)
-    return extractions.reconcile(pkg, body.sources, prompt=body.prompt, instructions=body.instructions, profile=body.profile, name=name, replace=replace, model=body.model)
+    with ai_settings.use(pkg, "extraction", body.profile, body.model, remakes=False) as choice:
+        body = _ai(body, choice)
+        return extractions.reconcile(pkg, body.sources, prompt=body.prompt, instructions=body.instructions, profile=body.profile, name=name, replace=replace, model=body.model)
 
 
 @api.get("/packages/{pkg}/extractions", tags=["extractions"], response_model=list[Resource], summary="List extractions")
@@ -793,9 +831,10 @@ def create_extraction(pkg: Pkg, body: Annotated[M.ExtractionCreate, Body()], res
 
 @api.post("/packages/{pkg}/extractions:preview", tags=["extractions"], response_model=M.PromptPreview, summary="Show the prompt of a reconcile call",
           description="Takes the body of `POST …/extractions` with `method: reconcile` and returns what would be sent. Runs nothing and stores nothing.",
-          responses=errors("not_found", "no_sources", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+          responses=errors("not_found", "no_sources", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_reconcile(pkg: Pkg, body: M.ExtractionReconcile):
     _, text = extractions.reconcile_prompt(pkg, body.sources, prompt=body.prompt, instructions=body.instructions)
+    body = _ai(body, ai_settings.peek(pkg, "extraction", body.profile, body.model))
     return _llm_preview(text, body.profile, read_files=True, schema=extractions.RECONCILE_SCHEMA, model=body.model)
 
 
@@ -902,7 +941,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
         """A check that hasn't built on its paper's extraction yet shows the targets there."""
         return curation.Curation(shared_extraction.targets_of(pkg) if kind == "targets" else pkg, kind)
 
-    run_errors = errors(*in_use, "verbatim_overlap", "paper_scan_failed", "not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
+    run_errors = errors(*in_use, "verbatim_overlap", "paper_scan_failed", "not_found", "unknown_ids", "unknown_recipe", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     GeneratedRunModel = curation.GeneratedRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
@@ -944,17 +983,20 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
                           "Items that fail validation are kept in the run's `rejected` list; the call itself fails only if the "
                           "output has no usable JSON (`llm_output_invalid`). Accepted items with unverified copied wording stay editable and "
                           "are identified in `verbatim_findings`.", responses=run_errors)
-    def create_run(pkg: EditPkg, body: M.RunCreate, response: Response):
-        run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
-                                                    instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
-                                                    recipe=body.recipe)
-        created(response, f"/v1/packages/{pkg.id}/{kind}/runs/{run.id}")
-        return run
+    def create_run(pkg: EditPkg, body: M.RunCreate, response: Response, breaking: Breaking = False):
+        with ai_settings.use(pkg, "extraction", body.profile, body.model, breaking=breaking) as choice:
+            body = _ai(body, choice)
+            run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
+                                                        instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+                                                        recipe=body.recipe)
+            created(response, f"/v1/packages/{pkg.id}/{kind}/runs/{run.id}")
+            return run
 
     @api.post(base + "/runs:preview", tags=[kind], response_model=M.PromptPreview, summary=f"Show the prompt of a {noun} extraction",
               description=f"Takes the body of `POST …/{kind}/runs` and returns what would be sent. Runs nothing and stores nothing.",
-              responses=errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+              responses=errors("not_found", "unknown_ids", "unknown_recipe", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
     def preview_run(pkg: Pkg, body: M.RunCreate):
+        body = _ai(body, ai_settings.peek(pkg, "extraction", body.profile, body.model))
         c = read(pkg)
         text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt,
                                recipe=body.recipe)
@@ -1027,9 +1069,11 @@ def get_same_results(pkg: Pkg):
 
 @api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
           description="One call, with every value hidden from the model. Replaces the last search and keeps what a person decided.",
-          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
-def post_same_results(pkg: ExtractionPkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind)):
-    return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
+          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "nothing_to_link", *AI_ERRORS, "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_same_results(pkg: ExtractionPkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind), breaking: Breaking = False):
+    with ai_settings.use(pkg, "extraction", body.llm_profile, body.llm_model, breaking=breaking, remakes=False) as choice:
+        body = _ai(body, choice)
+        return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
 @api.post("/packages/{pkg}/same-results/decisions", tags=["targets"], response_model=same_results.SameResults, summary="Link or separate numbers, or undo that",
@@ -1118,10 +1162,12 @@ def get_paper_extraction(pkg: Pkg):
                       "paper's parsed text, but no track, data or code. Answers when it is done. Each part is saved when it is "
                       "finished, and one that still fits is kept, so the same request resumes a run that stopped.",
           responses=errors("extraction_in_use", "extraction_shared", "source_missing", "source_ambiguous", "targets_empty", "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping", "job_running", "extraction_changed",
-                           "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout",
+                           *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout",
                            "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
-def post_paper_extraction(pkg: ExtractionPkg, body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
-    return extraction_stage.run(pkg, body)
+def post_paper_extraction(pkg: ExtractionPkg, body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest), breaking: Breaking = False):
+    with ai_settings.use(pkg, "extraction", body.llm_profile, body.llm_model, breaking=breaking) as choice:
+        body = _ai(body, choice)
+        return extraction_stage.run(pkg, body)
 
 
 @api.post("/packages/{pkg}/extraction:cancel", tags=["targets"], response_model=M.ExtractionCancelled, summary="Stop a running extraction",
@@ -1139,9 +1185,11 @@ def get_main_claims(pkg: Pkg):
 
 @api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
           description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
-          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
-def post_main_claims(pkg: ExtractionPkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
-    return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
+          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "no_cited_targets", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_main_claims(pkg: ExtractionPkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind), breaking: Breaking = False):
+    with ai_settings.use(pkg, "extraction", body.llm_profile, body.llm_model, breaking=breaking, remakes=False) as choice:
+        body = _ai(body, choice)
+        return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
 @api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand", status_code=201,
@@ -1180,9 +1228,11 @@ def get_step_settings(pkg: Pkg):
 
 @api.post("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="Ask a model for the settings of each analysis step",
           description="One call, with the paper's results and the expected values hidden from the model. Replaces the last search and keeps what a person decided.",
-          responses=errors("verbatim_overlap", "paper_scan_failed", "no_steps", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
-def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind)):
-    return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
+          responses=errors("verbatim_overlap", "paper_scan_failed", "no_steps", *AI_ERRORS, "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind), breaking: Breaking = False):
+    with ai_settings.use(pkg, "extraction", body.llm_profile, body.llm_model, breaking=breaking, remakes=False) as choice:
+        body = _ai(body, choice)
+        return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
 @api.post("/packages/{pkg}/step-settings/items", tags=["actions"], response_model=step_settings.StepSettings, summary="Add a setting", status_code=201,
@@ -1392,21 +1442,25 @@ def run_isolation():
                       "any of the package's scripts; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
-          responses=errors("verbatim_overlap", "paper_scan_failed", "script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
+          responses=errors("verbatim_overlap", "paper_scan_failed", "script_missing", "track_exec_disallowed", "job_running", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
                            "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale",
                            "port_unapproved", "port_stale", "track_mismatch", "library_unusable", "schema_invalid"))
-def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
+def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response, breaking: Breaking = False):
     if not isinstance(body, M.InstallDepsJobCreate):
         shared_extraction.use(pkg)
-    if isinstance(body, M.RunJobCreate):
-        job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
-    elif isinstance(body, M.InstallDepsJobCreate):
-        job = deps.start(pkg, r=body.r, r_forge=body.r_forge, r_github=body.r_github, allow_github=body.allow_github,
-                         python=body.python, scope=body.scope, from_discovery=body.from_discovery)
-    elif isinstance(body, M.OriginalCodeAssistJobCreate):
-        job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
-    else:
-        job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
+    agent = isinstance(body, (M.CodegenJobCreate, M.OriginalCodeAssistJobCreate))
+    with ai_settings.use(pkg, "coding", body.profile, body.model, breaking=breaking) if agent else ai_settings.use(pkg) as choice:
+        if agent:
+            body = _ai(body, choice)
+        if isinstance(body, M.RunJobCreate):
+            job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
+        elif isinstance(body, M.InstallDepsJobCreate):
+            job = deps.start(pkg, r=body.r, r_forge=body.r_forge, r_github=body.r_github, allow_github=body.allow_github,
+                             python=body.python, scope=body.scope, from_discovery=body.from_discovery)
+        elif isinstance(body, M.OriginalCodeAssistJobCreate):
+            job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
+        else:
+            job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     package_provenance.manual_job(pkg, job.type)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
@@ -1439,8 +1493,9 @@ def running_work(page: Paged):
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
           description="Takes the body of `POST …/jobs` with `type: codegen` or `type: original_code_assist` and returns what would be sent. Starts no "
                       "agent and stores nothing.",
-          responses=errors("script_missing", "track_exec_disallowed", "track_mismatch", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported"))
+          responses=errors("script_missing", "track_exec_disallowed", "track_mismatch", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported"))
 def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
+    body = _ai(body, ai_settings.peek(pkg, "coding", body.profile, body.model))
     if isinstance(body, M.OriginalCodeAssistJobCreate):
         p = original_code_agent.plan(pkg, **body.model_dump(exclude={"type"}))
     else:
@@ -1555,8 +1610,8 @@ def get_automation(pkg: Pkg):
                       "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
           responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
-def post_automation(pkg: ExtractionPkg, body: automation.AutomationRequest):
-    return automation.submit(pkg, body)
+def post_automation(pkg: ExtractionPkg, body: automation.AutomationRequest, breaking: Breaking = False):
+    return automation.submit(pkg, body, breaking=breaking)
 
 
 @api.post("/packages/{pkg}/automation:cancel", tags=["automation"], response_model=automation.AutomationState | None,
@@ -1663,12 +1718,14 @@ def get_figure_comparison(pkg: Pkg):
 
 @api.post("/packages/{pkg}/figures/comparison", tags=["report"], response_model=figure_check.FigureComparisons,
           summary="Ask a model to compare reproduced figures with the originals",
-          description="Sends one pair of images per enabled figure that needs a check. Requires a profile that runs `codex exec`. "
+          description="Sends one pair of images per enabled figure that needs a check. Requires a profile that runs `codex exec`, so naming one here doesn't change the AI settings. "
                       "Returns saved results and reasons for skipped figures. The advice stays local and changes no attestation, verdict or report.",
-          responses=errors("comparison_missing", "unknown_profile", "images_unsupported", "job_running", "automation_running",
+          responses=errors("comparison_missing", *AI_ERRORS, "unknown_profile", "images_unsupported", "job_running", "automation_running",
                            "llm_call_cancelled", "package_invalid"))
 def post_figure_comparison(pkg: Pkg, body: M.FigureComparisonRequest = Body(default_factory=M.FigureComparisonRequest)):
-    return figure_check.compare(pkg, profile=body.llm_profile, model=body.llm_model, only=body.targets)
+    with ai_settings.use_once(pkg, "extraction", body.llm_profile, body.llm_model) as choice:
+        body = _ai(body, choice)
+        return figure_check.compare(pkg, profile=body.llm_profile, model=body.llm_model, only=body.targets)
 
 
 @api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="Reviews of the Computational verdict and individual figures",
@@ -1786,8 +1843,9 @@ def get_interpretation_prompt(pkg: Pkg):
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in interpretive reporting pass",
           description="Builds the grounded interpretive prompt (paper, local and linked results, current Descriptive findings) without calling an LLM or writing files.",
-          responses=errors("report_missing", "report_stale", "checks_busy", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+          responses=errors("report_missing", "report_stale", "checks_busy", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
+    body = _ai(body, ai_settings.peek(pkg, "interpretation", body.profile, body.model))
     text, _, name, prof, argv, structured = interpretation.preview(
         pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
@@ -1803,14 +1861,16 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
                      "Saves `interpretation.json` locally and updates the report if present. Leaves all checks unchanged. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
-                    **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "checks_busy", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
-def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
-    saved, first = interpretation.generate(
-        pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
-    )
-    if first:
-        created(response, f"/v1/packages/{pkg.id}/interpretation")
-    return M.InterpretationView(interpretation=saved, stale=False, stale_reason=None)
+                    **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "checks_busy", "interpretation_changed", "job_running", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest), breaking: Breaking = False):
+    with ai_settings.use(pkg, "interpretation", body.profile, body.model, breaking=breaking) as choice:
+        body = _ai(body, choice)
+        saved, first = interpretation.generate(
+            pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        )
+        if first:
+            created(response, f"/v1/packages/{pkg.id}/interpretation")
+        return M.InterpretationView(interpretation=saved, stale=False, stale_reason=None)
 
 
 @api.delete("/packages/{pkg}/interpretation", tags=["report"], status_code=204,
@@ -1844,8 +1904,9 @@ def descriptive_budgets():
 @api.post("/packages/{pkg}/descriptive:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in Track A descriptive reproducibility check",
           description="Builds the grounded descriptive-check prompt (paper excerpts and author scripts in `inputs/`) without calling an LLM or writing files.",
-          responses=errors("track_mismatch", "descriptive_inputs_missing", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+          responses=errors("track_mismatch", "descriptive_inputs_missing", *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
+    body = _ai(body, ai_settings.peek(pkg, "descriptive", body.profile, body.model))
     text, _, name, prof, argv, structured = descriptive.preview(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
         paper_budget=body.paper_budget, code_budget=body.code_budget,
@@ -1864,15 +1925,17 @@ def preview_descriptive(pkg: Pkg, body: M.DescriptiveRequest = Body(default_fact
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.DescriptiveView, "description": "created"},
                     **errors("track_mismatch", "descriptive_inputs_missing", "descriptive_changed", "report_stale", "checks_busy", "job_running",
-                             "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
-def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest)):
-    saved, first, in_report = descriptive.generate(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
-        paper_budget=body.paper_budget, code_budget=body.code_budget,
-    )
-    if first:
-        created(response, f"/v1/packages/{pkg.id}/descriptive")
-    return M.DescriptiveView(descriptive=saved, stale=False, stale_reason=None, in_report=in_report)
+                             *AI_ERRORS, "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+def put_descriptive(pkg: Pkg, response: Response, body: M.DescriptiveRequest = Body(default_factory=M.DescriptiveRequest), breaking: Breaking = False):
+    with ai_settings.use(pkg, "descriptive", body.profile, body.model, breaking=breaking) as choice:
+        body = _ai(body, choice)
+        saved, first, in_report = descriptive.generate(
+            pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+            paper_budget=body.paper_budget, code_budget=body.code_budget,
+        )
+        if first:
+            created(response, f"/v1/packages/{pkg.id}/descriptive")
+        return M.DescriptiveView(descriptive=saved, stale=False, stale_reason=None, in_report=in_report)
 
 
 @api.delete("/packages/{pkg}/descriptive", tags=["report"], status_code=204,

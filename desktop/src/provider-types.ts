@@ -14,10 +14,12 @@ export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
 export const variantName = (preset: string, effort: string) => `rc-${preset}-${effort}`;
 
 export type Task = "extraction" | "coding" | "interpretation" | "descriptive";
-export type TaskProviders = Partial<Record<Task, { profile: string; model?: string }>>;
+/** What a change of a reproduction's AI settings names. null: the app default. */
+export type AiChanges = Partial<Record<Task, { profile: string; model?: string } | null>>;
 
-/** Empty entries follow the app default. Older windows shared the text choice with both assessments. */
-export function taskProviders(raw: any): TaskProviders {
+/** The choices that windows kept on this computer before a reproduction had its own AI settings (`aiSettings` in main/api.ts hands them
+ * over). The oldest shared the text choice with both assessments. */
+export function savedProviders(raw: any): AiChanges {
   if (raw?.providers && typeof raw.providers === "object") return raw.providers;
   const text = raw?.llmProfile ? { profile: raw.llmProfile, model: raw.llmModel ? cliModel(raw.llmModel) : undefined } : undefined;
   const code = raw?.agentProfile ? { profile: raw.agentProfile, model: raw.agentModel ? cliModel(raw.agentModel) : undefined } : undefined;

@@ -446,13 +446,19 @@ export async function restart() {
 }
 
 
-/** One transaction and at most one restart, even when both task defaults change. */
-export async function saveProviders(change: ProviderChange, confirm: (previous: string, next: string) => Promise<void>) {
+/** One transaction, even when both task defaults change. The running backend takes the profiles without a restart (`reload`), so that
+ * its work goes on. */
+export async function saveProviders(change: ProviderChange, confirm: (previous: string, next: string) => Promise<void>, reload: () => Promise<unknown>) {
   const previous = readUserConfig();
   const next = providerChange(previous, change);
   if (previous !== next) {
     await confirm(previous, next);
-    await saveConfigChange(previous, next, "AI provider");
+    await saveConfigChange(previous, next, "AI provider", async () => {
+      await starting?.catch(() => {});
+      if (!running || running.exited !== undefined) return restart();
+      writeConfig(Number(new URL(running.base).port), running.token);
+      return reload();
+    });
   }
 }
 
@@ -485,13 +491,13 @@ async function withConfigChange<T>(previous: string, change: () => Promise<T>): 
   }
 }
 
-function saveConfigChange(previous: string, next: string, subject: string) {
+function saveConfigChange(previous: string, next: string, subject: string, apply: () => Promise<unknown> = restart) {
   return withConfigChange(previous, () => applyProfileChange(previous, next, {
     backup(text) {
       const backup = userConfigFile() + ".bak";
       if (!fs.existsSync(backup)) fs.writeFileSync(backup, text, { mode: 0o600 });
     },
     write: writeUserConfig,
-    restart,
+    restart: apply,
   }, subject));
 }

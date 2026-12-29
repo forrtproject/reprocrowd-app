@@ -1,12 +1,12 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
-import type { ProviderCatalog, ProviderChange, TaskProviders } from "../provider-types";
+import type { AiChanges, ProviderCatalog, ProviderChange } from "../provider-types";
 export type { ProviderCatalog } from "../provider-types";
 import type {
   AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, Go, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshotRef, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
-  BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, SharedExtraction, ZenodoDeposit,
+  AiSettings, BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, SharedExtraction, ZenodoDeposit,
 } from "./types";
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
@@ -241,6 +241,8 @@ export function forPackage(id: string) {
     sharedExtraction: () => pkg.get<SharedExtraction>("/extraction/shared"),
     useExtraction: () => pkg.post<ExtractionSnapshotRef | null>("/extraction:use"),
     exportExtractionArchive: (includePlan = false) => data(on<Reply<ExtractionArchiveInfo>>("pkg", "PUT", "/extraction-archive", {}, { include_plan: includePlan })),
+    /** Change the AI settings of the reproduction; `go` as confirmAiChange() returned it. */
+    changeAiSettings: (tasks: AiChanges, go: Go) => pkg.patch<AiSettings>("/ai-settings", { tasks }, go),
     // its folder, the window's settings for it, and publishing it
     info: () => on<Info>("info"),
     connect: () => on<PackageSummary & { metadata_error?: string; text_notes?: string[]; jats: string }>("connect"),
@@ -343,7 +345,7 @@ export const host = {
   restartBackend: () => call<BackendStatus>("restartBackend"),
   checkBackend: () => call<BackendCheck>("checkBackend"),
   service: <T>(path: string, query?: Record<string, string>) => call<T>("service", path, query),
-  extractionProvider: (id: string) => call<TaskProviders["extraction"]>("extractionProvider", id),
+  aiSettings: (id: string) => call<AiSettings>("aiSettings", id),
   // Zenodo
   zenodoAccount: () => call<ZenodoAccount>("zenodoAccount"),
   zenodoStatus: () => call<{ url: string; sandbox: boolean; reachable: boolean; error: string | null }>("zenodoStatus"),
